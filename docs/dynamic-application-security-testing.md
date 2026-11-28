@@ -214,7 +214,9 @@ The job publishes, for each phase:
   separately, in total, per risk, and per alert type.
 * An artifact with the JSON and HTML reports, the URL list, and the summary:
   **`dast-reference-development-authenticated`** and **`dast-reference-production-unauthenticated`**. Each is kept
-  for 7 days and uploaded on both success and failure.
+  for 7 days. The Production-shaped artifact is uploaded on both success and failure. The Development artifact is
+  uploaded on any scan outcome, but only when the session-leak check below succeeds. When that check finds the session
+  or cannot read it, it deletes the reports, and nothing is uploaded.
 
 The job keeps `permissions: contents: read`. The scanner never creates or updates GitHub issues, and it never uploads
 results to code scanning. The reports contain responses from disposable hosts only. The Production-shaped secrets and
