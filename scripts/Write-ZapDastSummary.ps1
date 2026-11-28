@@ -144,9 +144,33 @@ function ConvertTo-ZapSuppressionList {
             throw "$label must be an object with pluginId, environment, urlPattern, disposition, rationale, owner, reviewBy, and reviewCondition."
         }
 
+        # Exactly these fields, each a non-empty JSON string. Values are never coerced, so the loader and
+        # RepositoryControlsTests enforce the same format.
+        $requiredFields = @('pluginId', 'environment', 'urlPattern', 'disposition', 'rationale', 'owner', 'reviewBy', 'reviewCondition')
+        foreach ($property in $entry.PSObject.Properties) {
+            if ($requiredFields -cnotcontains $property.Name) {
+                throw "$label has unknown field '$($property.Name)'."
+            }
+        }
+
         $values = @{}
-        foreach ($field in @('pluginId', 'environment', 'urlPattern', 'disposition', 'rationale', 'owner', 'reviewBy', 'reviewCondition')) {
-            $value = [string](Get-PropertyValue -InputObject $entry -Name $field)
+        foreach ($field in $requiredFields) {
+            # Read the property by plain assignment: a function return or an if-expression would unroll a one-element
+            # array into its item and let it pass as a string.
+            $property = $entry.PSObject.Properties[$field]
+            $value = $null
+            if ($null -ne $property) {
+                $value = $property.Value
+            }
+
+            if ($null -eq $value) {
+                throw "$label is missing required field '$field'."
+            }
+
+            if ($value -isnot [string]) {
+                throw "$label field '$field' must be a JSON string, not $($value.GetType().Name)."
+            }
+
             if ([string]::IsNullOrWhiteSpace($value)) {
                 throw "$label is missing required field '$field'."
             }
@@ -776,8 +800,14 @@ function Invoke-SelfTest {
         "{ `"suppressions`": [ { $complete, `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`" } ] }",
         "{ `"suppressions`": [ { $complete, `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"next year`" } ] }",
         "{ `"suppressions`": [ { $complete, `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-02-30`" } ] }",
-        "{ `"suppressions`": [ { $complete, `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"30/06/2027`" } ] }"
+        "{ `"suppressions`": [ { $complete, `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"30/06/2027`" } ] }",
+        # Values are never coerced: every field must be a JSON string, and unknown fields are rejected.
+        "{ `"suppressions`": [ { $($complete -replace '"pluginId": "10112"', '"pluginId": 10112'), `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }",
+        "{ `"suppressions`": [ { $($complete -replace '"owner": "o"', '"owner": 123'), `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }",
+        "{ `"suppressions`": [ { $($complete -replace '"rationale": "r"', '"rationale": [ "r" ]'), `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }",
+        "{ `"suppressions`": [ { $complete, `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`", `"scope`": `"global`" } ] }"
     )
+    Assert-True ($invalidDispositions[9].Contains('"pluginId": 10112') -and $invalidDispositions[10].Contains('"owner": 123') -and $invalidDispositions[11].Contains('"rationale": [ "r" ]')) 'The type fixtures must replace the string values they test.'
     foreach ($invalid in $invalidDispositions) {
         $threw = $false
         try {
