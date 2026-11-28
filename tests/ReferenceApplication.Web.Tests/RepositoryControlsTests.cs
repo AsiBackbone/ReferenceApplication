@@ -477,7 +477,8 @@ public sealed partial class RepositoryControlsTests
             Assert.DoesNotContain("SecurityHeaders", RepositoryFiles.ReadAllText(path), StringComparison.OrdinalIgnoreCase);
         }
 
-        Assert.DoesNotContain("SecurityHeaders", RepositoryFiles.ReadAllText("src/ReferenceApplication.Web/appsettings.Development.json"), StringComparison.Ordinal);
+        // Configuration keys bind case-insensitively, so every spelling of the section counts as an override.
+        Assert.DoesNotContain("SecurityHeaders", RepositoryFiles.ReadAllText("src/ReferenceApplication.Web/appsettings.Development.json"), StringComparison.OrdinalIgnoreCase);
         using (var settings = JsonDocument.Parse(RepositoryFiles.ReadAllText("src/ReferenceApplication.Web/appsettings.json")))
         {
             JsonElement headers = settings.RootElement.GetProperty("ReferenceApplication").GetProperty("SecurityHeaders");
