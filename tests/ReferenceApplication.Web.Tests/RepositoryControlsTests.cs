@@ -182,6 +182,11 @@ public sealed partial class RepositoryControlsTests
         Assert.True(ready >= 0 && ready < challenged && challenged < scan && scan < posture && posture < teardown,
             "The Production DAST scan must run after readiness and the anonymous-challenge check, and before the posture assertions and teardown.");
 
+        // GitHub Actions bounds: the job, the scan step (12-minute scan plus 30-second kill grace), and the separate
+        // rate-limit wait.
+        Assert.Equal("35", ReadTimeoutMinutes(workflow, "    name: Container smoke test\n"));
+        Assert.Equal("13", ReadTimeoutMinutes(workflow, "      - name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)\n"));
+        Assert.Equal("2", ReadTimeoutMinutes(workflow, "      - name: Wait for the scan's rate-limit window to expire\n"));
         Assert.Contains("timeout --kill-after=30s 12m docker run", workflow, StringComparison.Ordinal);
         Assert.Contains("--network host", workflow, StringComparison.Ordinal);
         Assert.Contains("zap.sh -cmd -silent -host 127.0.0.1 -port 8090", workflow, StringComparison.Ordinal);
@@ -232,7 +237,40 @@ public sealed partial class RepositoryControlsTests
         Assert.Contains("postForm: false", plan, StringComparison.Ordinal);
         Assert.Contains("scanOnlyInScope: true", plan, StringComparison.Ordinal);
         Assert.DoesNotContain("activeScan", plan, StringComparison.Ordinal);
-        Assert.DoesNotContain("identity.example.invalid/", plan, StringComparison.Ordinal);
+
+        // Every URL ZAP requests directly (context URLs, the spider seed, and requestor seeds) is on the loopback origin,
+        // so no seed can contact the identity provider or any other host, with or without a path. Encoded parameter
+        // values, such as the non-local returnUrl fixture, are not URLs and are not matched here.
+        string[] planLines = [.. plan.Split('\n').Select(line => line.Trim())];
+        string[] seedUrls = [.. planLines
+            .Where(line => !line.StartsWith('#'))
+            .Select(line => line.StartsWith("url:", StringComparison.Ordinal) ? line[4..].Trim()
+                : line.StartsWith("- url:", StringComparison.Ordinal) ? line[6..].Trim()
+                : line.StartsWith("- http", StringComparison.Ordinal) ? line[2..].Trim()
+                : null)
+            .OfType<string>()];
+        Assert.NotEmpty(seedUrls);
+        Assert.All(seedUrls, url => Assert.StartsWith("http://localhost:8080/", url, StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            planLines.Where(line => !line.StartsWith('#')),
+            line => line.Contains("identity.example.invalid", StringComparison.OrdinalIgnoreCase));
+
+        // Requestor seeds are read-only.
+        string[] methods = [.. planLines.Where(line => line.StartsWith("method:", StringComparison.Ordinal))];
+        Assert.NotEmpty(methods);
+        Assert.All(methods, method => Assert.Equal("method: GET", method));
+    }
+
+    private static string ReadTimeoutMinutes(string workflow, string nameLine)
+    {
+        int start = workflow.IndexOf(nameLine, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Workflow entry '{nameLine.Trim()}' was not found.");
+        int bodyStart = start + nameLine.Length;
+        int nextStep = workflow.IndexOf("\n      - name:", bodyStart, StringComparison.Ordinal);
+        int nextKey = workflow.IndexOf("timeout-minutes:", bodyStart, StringComparison.Ordinal);
+        Assert.True(nextKey >= 0 && (nextStep < 0 || nextKey < nextStep), $"'{nameLine.Trim()}' has no timeout-minutes.");
+        int lineEnd = workflow.IndexOf('\n', nextKey);
+        return workflow[(nextKey + "timeout-minutes:".Length)..lineEnd].Trim();
     }
 
     private static void AssertBaselinesInRange(string scope, JsonElement baseline)
