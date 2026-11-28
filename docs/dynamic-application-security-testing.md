@@ -439,12 +439,24 @@ and 10038 (5 instances), that no disposition suppresses them, that the canary an
 same report without the header alerts passes. `RepositoryControlsTests` asserts that no scanned host overrides
 `SecurityHeaders` and that the shipped defaults keep the headers on.
 
-To repeat the regression locally, add the override to the `referenceapplication.web` environment in
-`docker-compose.production.yml` (never commit it), follow
-[Production-shaped, unauthenticated](#production-shaped-unauthenticated), and add `-FailOnRisk Medium` to the summary
-command. The script must exit non-zero and list 10038 and 10020 under "Alerts failing the gate". Then tear the host
-down and revert the override with `git checkout -- docker-compose.production.yml`. To repeat it in CI, push a throwaway
-branch with the override and run `gh workflow run ci.yml --ref <branch>`. Download the `dast-*` artifacts as described
+To repeat the regression locally without editing a tracked file, write the override to a third Compose file in the
+scratch directory:
+
+```bash
+cat > "$RUNNER_TEMP/docker-compose.regression.yml" <<'YAML'
+services:
+  referenceapplication.web:
+    environment:
+      ReferenceApplication__SecurityHeaders__Enabled: "false"
+YAML
+```
+
+Follow [Production-shaped, unauthenticated](#production-shaped-unauthenticated) with
+`-f "$RUNNER_TEMP/docker-compose.regression.yml"` added after `-f docker-compose.production.yml` in `compose`, and add
+`-FailOnRisk Medium` to the summary command. The script must exit non-zero and list 10038 and 10020 under "Alerts
+failing the gate". Then tear the host down with the same `compose` command and delete the override file. To repeat it
+in CI, push a throwaway branch that adds the override to `docker-compose.production.yml`, never to be merged, and run
+`gh workflow run ci.yml --ref <branch>`. Download the `dast-*` artifacts as described
 under [Local reproduction](#local-reproduction), run the summary with `-FailOnRisk Medium`, then delete the branch.
 
 ## Rollout
