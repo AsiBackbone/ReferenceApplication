@@ -158,6 +158,69 @@ public sealed partial class RepositoryControlsTests
         }
     }
 
+    /// <summary>
+    /// Verifies that the OWASP ZAP scan of the Production-shaped host (#194) stays bounded and loopback-only: the image
+    /// is pinned by digest, the plan's context admits only the loopback origin and excludes the external sign-in,
+    /// streaming, consequential and Development-only routes, the scan runs after readiness and before the posture
+    /// assertions and teardown, the scope guard and canary run on every outcome, and reports are kept briefly.
+    /// </summary>
+    [Fact]
+    public void Ci_ProductionDast_IsBoundedLoopbackOnlyAndReported()
+    {
+        string workflow = RepositoryFiles.ReadAllText(_ciWorkflowPath);
+        string plan = RepositoryFiles.ReadAllText(".zap/reference-production-unauthenticated.yaml");
+
+        Assert.Matches(ZapImageRegex(), workflow);
+        Assert.Contains("./scripts/Write-ZapDastSummary.ps1 -SelfTest", workflow, StringComparison.Ordinal);
+        Assert.True(File.Exists(RepositoryFiles.GetPath("scripts/Write-ZapDastSummary.ps1")));
+
+        int ready = workflow.IndexOf("name: Migrate and serve in Production", StringComparison.Ordinal);
+        int challenged = workflow.IndexOf("name: Verify anonymous requests are challenged locally", StringComparison.Ordinal);
+        int scan = workflow.IndexOf("name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)", StringComparison.Ordinal);
+        int posture = workflow.IndexOf("name: Verify the Production posture", StringComparison.Ordinal);
+        int teardown = workflow.IndexOf("name: Remove Production containers, volumes, and secrets", StringComparison.Ordinal);
+        Assert.True(ready >= 0 && ready < challenged && challenged < scan && scan < posture && posture < teardown,
+            "The Production DAST scan must run after readiness and the anonymous-challenge check, and before the posture assertions and teardown.");
+
+        Assert.Contains("timeout --kill-after=30s 12m docker run", workflow, StringComparison.Ordinal);
+        Assert.Contains("--network host", workflow, StringComparison.Ordinal);
+        Assert.Contains("zap.sh -cmd -silent -host 127.0.0.1 -port 8090", workflow, StringComparison.Ordinal);
+        Assert.Contains("-autorun /zap/plans/reference-production-unauthenticated.yaml", workflow, StringComparison.Ordinal);
+        Assert.Contains("if: always() && steps.zap-production.outcome != 'skipped'", workflow, StringComparison.Ordinal);
+        Assert.Contains("-AllowedOrigin 'http://localhost:8080'", workflow, StringComparison.Ordinal);
+        Assert.Contains("-CanaryUrl 'http://localhost:8080/Account/Login?password=zap-passive-canary'", workflow, StringComparison.Ordinal);
+        Assert.Contains("name: dast-reference-production-unauthenticated", workflow, StringComparison.Ordinal);
+        Assert.Contains("retention-days: 7", workflow, StringComparison.Ordinal);
+        Assert.Contains("docker rm --force reference-zap-production", workflow, StringComparison.Ordinal);
+
+        // The loopback origin is the only include path.
+        Assert.Contains(
+            "includePaths:\n        - \"^http://localhost:8080/.*$\"\n      excludePaths:\n",
+            plan,
+            StringComparison.Ordinal);
+        foreach (string exclusion in new[]
+        {
+            "^http://localhost:8080/External/.*$",
+            "^http://localhost:8080/signin-.*$",
+            "^http://localhost:8080/signout-.*$",
+            "^http://localhost:8080/Account/Logout.*$",
+            "^http://localhost:8080/api/v[^/]+/governance-evidence/notifications.*$",
+            "^http://localhost:8080/api/v[^/]+/governed-operations/.+$",
+            "^http://localhost:8080/Account/Demo.*$",
+            "^http://localhost:8080/governance-explorer/reset-database.*$",
+            "^http://localhost:8080/api/v[^/]+/governance-load-demonstration.*$",
+            "^http://localhost:8080/api/v[^/]+/failure-scenarios.*$",
+        })
+        {
+            Assert.Contains($"- \"{exclusion}\"", plan, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("postForm: false", plan, StringComparison.Ordinal);
+        Assert.Contains("scanOnlyInScope: true", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("activeScan", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("identity.example.invalid/", plan, StringComparison.Ordinal);
+    }
+
     private static void AssertBaselinesInRange(string scope, JsonElement baseline)
     {
         foreach (string kind in new[] { "line", "branch" })
@@ -186,4 +249,8 @@ public sealed partial class RepositoryControlsTests
     // Job names are the four-space-indented `name:` keys directly under each job; step names are indented further.
     [GeneratedRegex(@"^    name:\s*(?<name>.+?)\s*$", RegexOptions.Multiline)]
     private static partial Regex JobNameRegex();
+
+    // The official ZAP image, pinned by an immutable sha256 digest rather than a mutable tag.
+    [GeneratedRegex(@"^  ZAP_IMAGE: ghcr\.io/zaproxy/zaproxy@sha256:[0-9a-f]{64} # \d+\.\d+\.\d+ \(stable\)$", RegexOptions.Multiline)]
+    private static partial Regex ZapImageRegex();
 }

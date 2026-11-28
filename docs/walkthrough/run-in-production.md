@@ -7,7 +7,9 @@ description: The production deployment checklist and the production-shaped refer
 
 **Status:** Available after Step 8. A production-shaped reference configuration is checked in as
 `docker-compose.production.yml`, and CI starts it in `Production` on every pull request
-([#72](https://github.com/AsiBackbone/ReferenceApplication/issues/72)).
+([#72](https://github.com/AsiBackbone/ReferenceApplication/issues/72)). CI also runs a report-only, unauthenticated
+OWASP ZAP scan against that disposable host; see
+[Dynamic Application Security Testing](../dynamic-application-security-testing.md) for its scope and limits.
 
 The rest of the walkthrough runs in `Development`, where the demo identity and the governance sandbox make the
 governance path easy to watch. This page collects, in one place, every decision a deployment outside Development has

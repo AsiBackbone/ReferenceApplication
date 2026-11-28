@@ -9,6 +9,15 @@ which the `ncat-v<version>` tags record.
 
 ## Unreleased
 
+### Added
+
+* A report-only OWASP ZAP scan of the disposable Production-shaped CI host (rollout stage 1). The `Container smoke
+  test` job first checks that anonymous requests are challenged on the local origin, then runs a bounded,
+  unauthenticated spider and passive analysis from a digest-pinned ZAP image on loopback only, never following the
+  OpenID Connect challenge, and with external sign-in, streaming, consequential, and Development-only routes excluded.
+  A scope guard and passive-scan canary fail the job; alerts are published as a short-lived artifact and job summary.
+  See [Dynamic Application Security Testing](docs/dynamic-application-security-testing.md) (#194).
+
 ## 1.0.4 - 2026-11-28
 
 ### Added
