@@ -290,8 +290,8 @@ jobs:
 
       # The reports must never carry the session. This runs on every outcome of the scan, including a failure, a timeout,
       # or a cancellation that arrives after ZAP wrote its reports, and the upload below runs only when this check
-      # succeeded. The scanner is stopped first so no report can change after the check. If the session is unavailable
-      # or a report contains it, every report is deleted.
+      # succeeded. It fails closed: it deletes every report and fails when the scanner is still present, the session is
+      # unavailable or empty, a report cannot be read, or a report contains the session.
       - name: Check OWASP ZAP DAST reports for the session (Development, authenticated)
         id: zap-development-leak-check
         if: always() && steps.zap-development.outcome != 'skipped'
@@ -299,23 +299,42 @@ jobs:
         run: |
           set -euo pipefail
           report_dir="$GITHUB_WORKSPACE/artifacts/dast/development-authenticated"
-          docker rm --force reference-zap-development >/dev/null 2>&1 || true
           mkdir -p "$report_dir"
+          fail() {
+            find "$report_dir" -mindepth 1 -delete || true
+            echo "::error title=OWASP ZAP::$1; the reports were deleted."
+            exit 1
+          }
+
+          # Stop the scanner and confirm it is gone, so no report can change after the check.
+          docker rm --force reference-zap-development >/dev/null 2>&1 || true
+          if [ -n "$(docker ps --all --quiet --filter 'name=^reference-zap-development$')" ]; then
+            fail 'The scanner was still present during the leak check'
+          fi
 
           cookie_file="$RUNNER_TEMP/development-session/cookie-header"
           if [ ! -s "$cookie_file" ]; then
-            find "$report_dir" -mindepth 1 -delete
-            echo "::error title=OWASP ZAP::The session was unavailable for the leak check; the reports were deleted."
-            exit 1
+            fail 'The session was unavailable for the leak check'
           fi
 
-          while IFS= read -r value; do
-            if [ -n "$value" ] && grep --recursive --quiet --fixed-strings -- "$value" "$report_dir"; then
-              find "$report_dir" -mindepth 1 -delete
-              echo "::error title=OWASP ZAP::A report contained the session cookie; the reports were deleted."
-              exit 1
-            fi
+          # grep exits 0 on a match, 1 when nothing matched, and 2 when a file could not be read. An unreadable report
+          # was not checked, so it fails like a match. The cookie file has no trailing newline, so the last value is
+          # read even without one.
+          checked=0
+          while IFS= read -r value || [ -n "$value" ]; do
+            [ -n "$value" ] || continue
+            checked=$((checked + 1))
+            status=0
+            grep --recursive --quiet --fixed-strings -- "$value" "$report_dir" || status=$?
+            case "$status" in
+              0) fail 'A report contained the session cookie' ;;
+              1) ;;
+              *) fail 'A report could not be read for the leak check' ;;
+            esac
           done < <(tr ';' '\n' < "$cookie_file" | sed 's/^ *[^=]*=//')
+          if [ "$checked" -eq 0 ]; then
+            fail 'The session held no cookie value for the leak check'
+          fi
           echo 'No report contains the session cookie.'
 
       # Report-only: the scope guard and the passive-scan canary fail the job; alerts do not, until the later rollout

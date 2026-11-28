@@ -295,8 +295,15 @@ public sealed partial class RepositoryControlsTests
             leakCheckStep.IndexOf("docker rm --force reference-zap-development", StringComparison.Ordinal) is >= 0 and var stop &&
                 stop < leakCheckStep.IndexOf("grep --recursive --quiet --fixed-strings", StringComparison.Ordinal),
             "The leak check must stop the scanner before searching the reports.");
-        Assert.Contains("The session was unavailable for the leak check; the reports were deleted.", leakCheckStep, StringComparison.Ordinal);
-        Assert.Contains("A report contained the session cookie; the reports were deleted.", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("echo \"::error title=OWASP ZAP::$1; the reports were deleted.\"", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("fail 'The scanner was still present during the leak check'", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("fail 'The session was unavailable for the leak check'", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("fail 'The session held no cookie value for the leak check'", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("0) fail 'A report contained the session cookie' ;;", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("*) fail 'A report could not be read for the leak check' ;;", leakCheckStep, StringComparison.Ordinal);
+
+        // The cookie file ends without a newline, so the loop must also read the last value.
+        Assert.Contains("while IFS= read -r value || [ -n \"$value\" ]; do", leakCheckStep, StringComparison.Ordinal);
         Assert.DoesNotContain("A report contained the session cookie", scanStep, StringComparison.Ordinal);
 
         // Report-only results on every outcome, kept briefly, and unconditional removal of the scanner and the session.

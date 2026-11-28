@@ -222,9 +222,16 @@ The job keeps `permissions: contents: read`. The scanner never creates or update
 results to code scanning. The reports contain responses from disposable hosts only. The Production-shaped secrets and
 the Development session are masked in the log and never uploaded. The
 `Check OWASP ZAP DAST reports for the session (Development, authenticated)` step runs after every scan outcome,
-including a failure, a timeout, or a cancellation. It stops the scanner and searches the Development reports for the
-session cookie. If it finds the cookie, or if the session is unavailable for the check, it deletes every report and
-fails the job. The Development reports are uploaded only when this check succeeds.
+including a failure, a timeout, or a cancellation. It force-removes the scanner container, then searches the
+Development reports for every value of the session cookie. It fails closed in each of these cases:
+
+* the scanner container is still present;
+* the session is unavailable or holds no value;
+* a report cannot be read; or
+* a report contains a session value.
+
+In each case it deletes every report and fails the job. The Development reports are uploaded only when this check
+succeeds.
 
 ## Cleanup
 
