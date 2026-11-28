@@ -246,14 +246,15 @@ public sealed partial class RepositoryControlsTests
         int serve = workflow.IndexOf("name: Serve the Development demonstration database", StringComparison.Ordinal);
         int signIn = workflow.IndexOf("name: Sign in with the Development demo identity", StringComparison.Ordinal);
         int scan = workflow.IndexOf("name: Run OWASP ZAP DAST scan (Development, authenticated)", StringComparison.Ordinal);
+        int leakCheck = workflow.IndexOf("name: Check OWASP ZAP DAST reports for the session (Development, authenticated)", StringComparison.Ordinal);
         int summary = workflow.IndexOf("name: Summarize OWASP ZAP DAST results (Development, authenticated)", StringComparison.Ordinal);
         int upload = workflow.IndexOf("name: Upload OWASP ZAP DAST reports (Development, authenticated)", StringComparison.Ordinal);
         int cleanup = workflow.IndexOf("name: Remove OWASP ZAP container and Development session", StringComparison.Ordinal);
         int teardown = workflow.IndexOf("name: Remove containers and volumes", StringComparison.Ordinal);
         int production = workflow.IndexOf("name: Prepare test-only Production secrets", StringComparison.Ordinal);
         Assert.True(
-            serve >= 0 && serve < signIn && signIn < scan && scan < summary && summary < upload && upload < cleanup &&
-                cleanup < teardown && teardown < production,
+            serve >= 0 && serve < signIn && signIn < scan && scan < leakCheck && leakCheck < summary && summary < upload &&
+                upload < cleanup && cleanup < teardown && teardown < production,
             "The Development DAST scan must run after the demo host is served and the session is verified, and before the Development teardown and the Production-shaped phase.");
 
         // Bounds: the sign-in, and the scan step (12-minute scan plus 30-second kill grace).
@@ -283,7 +284,20 @@ public sealed partial class RepositoryControlsTests
         Assert.Contains("--env ZAP_AUTH_HEADER_VALUE \\\n", scanStep, StringComparison.Ordinal);
         Assert.DoesNotContain("--env ZAP_AUTH_HEADER_VALUE=", workflow, StringComparison.Ordinal);
         Assert.Contains("2) echo \"::error title=OWASP ZAP::The automation plan stopped on a warning", scanStep, StringComparison.Ordinal);
-        Assert.Contains("A report contained the session cookie; the reports were deleted.", scanStep, StringComparison.Ordinal);
+
+        // The session-leak check runs on every scan outcome, including a cancellation after ZAP wrote its reports, in its
+        // own step: it stops the scanner first, fails closed when the session is unavailable, and deletes every report
+        // on a match. Only reports that passed it are uploaded.
+        string leakCheckStep = ReadStep(workflow, "Check OWASP ZAP DAST reports for the session (Development, authenticated)");
+        Assert.Contains("id: zap-development-leak-check", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("if: always() && steps.zap-development.outcome != 'skipped'", leakCheckStep, StringComparison.Ordinal);
+        Assert.True(
+            leakCheckStep.IndexOf("docker rm --force reference-zap-development", StringComparison.Ordinal) is >= 0 and var stop &&
+                stop < leakCheckStep.IndexOf("grep --recursive --quiet --fixed-strings", StringComparison.Ordinal),
+            "The leak check must stop the scanner before searching the reports.");
+        Assert.Contains("The session was unavailable for the leak check; the reports were deleted.", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("A report contained the session cookie; the reports were deleted.", leakCheckStep, StringComparison.Ordinal);
+        Assert.DoesNotContain("A report contained the session cookie", scanStep, StringComparison.Ordinal);
 
         // Report-only results on every outcome, kept briefly, and unconditional removal of the scanner and the session.
         Assert.Contains("if: always() && steps.zap-development.outcome != 'skipped'", workflow, StringComparison.Ordinal);
@@ -293,6 +307,7 @@ public sealed partial class RepositoryControlsTests
         Assert.DoesNotContain("-FailOnRisk", summaryStep, StringComparison.Ordinal);
         string uploadStep = ReadStep(workflow, "Upload OWASP ZAP DAST reports (Development, authenticated)");
         Assert.Contains("name: dast-reference-development-authenticated", uploadStep, StringComparison.Ordinal);
+        Assert.Contains("if: always() && steps.zap-development-leak-check.outcome == 'success'", uploadStep, StringComparison.Ordinal);
         Assert.Contains("retention-days: 7", uploadStep, StringComparison.Ordinal);
         string cleanupStep = ReadStep(workflow, "Remove OWASP ZAP container and Development session");
         Assert.Contains("if: always()", cleanupStep, StringComparison.Ordinal);

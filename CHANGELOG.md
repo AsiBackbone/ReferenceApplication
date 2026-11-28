@@ -47,6 +47,13 @@ which the `ncat-v<version>` tags record.
 * Reworded a code comment in the Governance Explorer script that the ZAP Suspicious Comments rule (10027) flagged as a
   false positive (#194).
 
+### Security
+
+* The Development OWASP ZAP reports are checked for the session cookie in their own `always()` step, after every scan
+  outcome including a cancellation, and are uploaded only when that check succeeds. Before, a cancellation after ZAP
+  wrote its reports skipped the check, which ran at the end of the scan step, but still uploaded the reports. The check
+  now stops the scanner first and deletes every report if the session is unavailable or found (#194).
+
 ## 1.0.4 - 2026-11-28
 
 ### Added

@@ -218,8 +218,11 @@ The job publishes, for each phase:
 
 The job keeps `permissions: contents: read`. The scanner never creates or updates GitHub issues, and it never uploads
 results to code scanning. The reports contain responses from disposable hosts only. The Production-shaped secrets and
-the Development session are masked in the log and never uploaded; the Development reports are searched for the session
-before upload.
+the Development session are masked in the log and never uploaded. The
+`Check OWASP ZAP DAST reports for the session (Development, authenticated)` step runs after every scan outcome,
+including a failure, a timeout, or a cancellation. It stops the scanner and searches the Development reports for the
+session cookie. If it finds the cookie, or if the session is unavailable for the check, it deletes every report and
+fails the job. The Development reports are uploaded only when this check succeeds.
 
 ## Cleanup
 
@@ -427,10 +430,11 @@ A first timeout attempt with a 20 second bound
 ([46195420991](https://github.com/AsiBackbone/ReferenceApplication/actions/runs/46195420991)) did not exercise the
 path: the Production-shaped scan finished in 14 seconds. It still confirmed the cleanup after a successful run.
 
-The cancellation run also showed a gap. The cancellation arrived after ZAP had written its reports but before the scan
-step's session-leak check, and the `always()` upload step still published the Development reports. They held no
-session cookie, only the antiforgery cookie name, but they were published without that check. The leak check should
-move to a step that runs before the upload on every outcome.
+The cancellation run also showed a gap, which is now closed. The cancellation arrived after ZAP had written its reports
+but before the session-leak check, which then ran at the end of the scan step. The `always()` upload step still
+published the Development reports. They held no session cookie, only the antiforgery cookie name, but they were
+published without that check. The leak check now has its own `always()` step between the scan and the upload, and the
+upload runs only when that step succeeds (see [Results](#results)).
 
 The regression is kept permanently in `./scripts/Write-ZapDastSummary.ps1 -SelfTest`, which CI runs in the `Build and
 test` job. Its fixture carries the rule IDs, risks, and instance URLs of run 46195358284 and applies the checked-in
