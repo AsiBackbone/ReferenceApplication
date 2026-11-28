@@ -23,6 +23,9 @@ env:
   SOLUTION_FILE: './ReferenceApplication.slnx'
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
+  # Official OWASP ZAP stable image for the DAST scan (#194), pinned by immutable index digest. Keep the version comment
+  # in step with the digest.
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af # 2.17.0 (stable)
 
 jobs:
   dependency-review:
@@ -90,6 +93,11 @@ jobs:
         shell: pwsh
         run: ./scripts/Test-ReleaseArtifactSigning.ps1 -SelfTest
 
+      # Exercises the DAST scope guard, canary, and alert-gate logic offline, so a regression fails CI without a scan.
+      - name: Self-test OWASP ZAP DAST summary
+        shell: pwsh
+        run: ./scripts/Write-ZapDastSummary.ps1 -SelfTest
+
       # Coverage is gated against the line and branch floors in eng/code-coverage-floors.json, in total and per
       # production assembly. Generated EF Core migrations are excluded; coverlet's defaults exclude the test assembly
       # and compiler-generated code.
@@ -121,7 +129,8 @@ jobs:
   container-smoke-test:
     name: Container smoke test
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Includes the bounded OWASP ZAP scan of the Production-shaped host (12 minutes at most).
+    timeout-minutes: 35
 
     permissions:
       contents: read
@@ -210,6 +219,109 @@ jobs:
           "${compose[@]}" up --build --detach
           test "$(docker inspect --format '{{.State.ExitCode}}' referenceapplication-migrations)" = "0"
           curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors http://localhost:8080/health/ready
+
+      # The anonymous context must be challenged locally: a protected page and a protected API answer with 401 or 403,
+      # or with the cookie scheme's redirect to /Account/Login on this origin. Never with content, and never with a
+      # redirect toward the external identity provider.
+      - name: Verify anonymous requests are challenged locally
+        run: |
+          for path in /governance-explorer /api/v1/governance-evidence/zap-anonymous-probe; do
+            read -r status location < <(curl --silent --output /dev/null \
+              --write-out '%{http_code} %{redirect_url}\n' "http://localhost:8080$path")
+            echo "$path -> $status ${location:-<no redirect>}"
+            case "$status:${location:-}" in
+              401:|403:) ;;
+              302:http://localhost:8080/Account/Login\?*) ;;
+              *) echo "::error::Anonymous request for $path was not challenged on this origin: $status ${location:-}"; exit 1 ;;
+            esac
+          done
+
+      # OWASP ZAP scan of the Production-shaped host (#194, rollout stage 1: report-only). Unauthenticated spider and
+      # passive analysis on loopback only. See docs/dynamic-application-security-testing.md for scope and limits.
+      - name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)
+        id: zap-production
+        timeout-minutes: 13
+        run: |
+          set -uo pipefail
+          report_dir="$GITHUB_WORKSPACE/artifacts/dast/production-unauthenticated"
+          mkdir -p "$report_dir"
+          # The ZAP image runs as an unprivileged user that differs from the runner user.
+          chmod 0777 "$report_dir"
+
+          # --network host lets the container reach the Compose port published on 127.0.0.1 only, as "localhost",
+          # the only host name the Production-shaped host accepts. -silent stops ZAP from making unsolicited requests
+          # such as update and add-on checks. ZAP's own proxy listens on 127.0.0.1:8090 because the application
+          # already holds port 8080 on the host network. ZAP receives no application secret.
+          started_epoch="$(date +%s)"
+          exit_code=0
+          timeout --kill-after=30s 12m docker run \
+            --name reference-zap-production \
+            --rm \
+            --network host \
+            --volume "$GITHUB_WORKSPACE/.zap:/zap/plans:ro" \
+            --volume "$report_dir:/zap/wrk:rw" \
+            "$ZAP_IMAGE" \
+            zap.sh -cmd -silent -host 127.0.0.1 -port 8090 \
+              -autorun /zap/plans/reference-production-unauthenticated.yaml \
+            || exit_code=$?
+          elapsed_seconds=$(( $(date +%s) - started_epoch ))
+          echo "ZAP exited with code $exit_code after $elapsed_seconds seconds."
+          echo "elapsed_seconds=$elapsed_seconds" >> "$GITHUB_OUTPUT"
+
+          case "$exit_code" in
+            0) ;;
+            2) echo "::warning title=OWASP ZAP::The automation plan completed with warnings; review the job log." ;;
+            124|137) echo "::error title=OWASP ZAP::The scan exceeded its 12 minute bound."; exit 1 ;;
+            *) echo "::error title=OWASP ZAP::The automation plan failed with exit code $exit_code."; exit 1 ;;
+          esac
+
+      # Report-only: the scope guard and the passive-scan canary fail the job; alerts do not, until the later rollout
+      # stages add reviewed suppressions and the alert gate.
+      - name: Summarize OWASP ZAP DAST results (Production-shaped, unauthenticated)
+        if: always() && steps.zap-production.outcome != 'skipped'
+        shell: pwsh
+        env:
+          ZAP_ELAPSED_SECONDS: ${{ steps.zap-production.outputs.elapsed_seconds }}
+        run: |
+          $reportDir = './artifacts/dast/production-unauthenticated'
+          $summaryFile = Join-Path $reportDir 'summary.md'
+          try {
+              ./scripts/Write-ZapDastSummary.ps1 `
+                -ReportPath (Join-Path $reportDir 'reference-production-unauthenticated-report.json') `
+                -UrlListPath (Join-Path $reportDir 'reference-production-unauthenticated-urls.txt') `
+                -AllowedOrigin 'http://localhost:8080' `
+                -CanaryUrl 'http://localhost:8080/Account/Login?password=zap-passive-canary' `
+                -SummaryPath $summaryFile
+          }
+          finally {
+              Add-Content -LiteralPath $summaryFile -Encoding utf8 -Value @(
+                  '- Environment: Production-shaped (docker-compose.production.yml, throwaway secrets)'
+                  '- Authentication state: unauthenticated'
+                  "- Revision: $env:GITHUB_SHA"
+                  "- Scanner image: $env:ZAP_IMAGE"
+                  "- Scan duration: $(if ($env:ZAP_ELAPSED_SECONDS) { $env:ZAP_ELAPSED_SECONDS } else { 'unknown' }) seconds (bound: 12 minutes)"
+              )
+              Get-Content -LiteralPath $summaryFile -Raw | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+
+      - name: Upload OWASP ZAP DAST reports (Production-shaped, unauthenticated)
+        if: always() && steps.zap-production.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dast-reference-production-unauthenticated
+          path: ./artifacts/dast/production-unauthenticated
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Remove OWASP ZAP container
+        if: always()
+        run: docker rm --force reference-zap-production >/dev/null 2>&1 || true
+
+      # The scan and the posture assertions share one rate-limit partition (60 requests per fixed 60-second window).
+      # Let the scan's window expire so the assertions are never answered with 429. Bounded apart from the scan step.
+      - name: Wait for the scan's rate-limit window to expire
+        timeout-minutes: 2
+        run: sleep 60
 
       - name: Verify the Production posture
         run: |

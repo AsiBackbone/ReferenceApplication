@@ -20,6 +20,7 @@
           "**/toc.yml",
           "stable-release-policy-v1.md",
           "release-artifact-signing.md",
+          "dynamic-application-security-testing.md",
           "repository-agent-assurance.md",
           "benchmarks/**/*.md",
           "walkthrough/**/*.md",

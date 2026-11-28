@@ -158,6 +158,121 @@ public sealed partial class RepositoryControlsTests
         }
     }
 
+    /// <summary>
+    /// Verifies that the OWASP ZAP scan of the Production-shaped host (#194) stays bounded and loopback-only: the image
+    /// is pinned by digest, the plan's context admits only the loopback origin and excludes the external sign-in,
+    /// streaming, consequential and Development-only routes, the scan runs after readiness and before the posture
+    /// assertions and teardown, the scope guard and canary run on every outcome, and reports are kept briefly.
+    /// </summary>
+    [Fact]
+    public void Ci_ProductionDast_IsBoundedLoopbackOnlyAndReported()
+    {
+        string workflow = RepositoryFiles.ReadAllText(_ciWorkflowPath);
+        string plan = RepositoryFiles.ReadAllText(".zap/reference-production-unauthenticated.yaml");
+
+        Assert.Matches(ZapImageRegex(), workflow);
+        Assert.Contains("./scripts/Write-ZapDastSummary.ps1 -SelfTest", workflow, StringComparison.Ordinal);
+        Assert.True(File.Exists(RepositoryFiles.GetPath("scripts/Write-ZapDastSummary.ps1")));
+
+        int ready = workflow.IndexOf("name: Migrate and serve in Production", StringComparison.Ordinal);
+        int challenged = workflow.IndexOf("name: Verify anonymous requests are challenged locally", StringComparison.Ordinal);
+        int scan = workflow.IndexOf("name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)", StringComparison.Ordinal);
+        int posture = workflow.IndexOf("name: Verify the Production posture", StringComparison.Ordinal);
+        int teardown = workflow.IndexOf("name: Remove Production containers, volumes, and secrets", StringComparison.Ordinal);
+        Assert.True(ready >= 0 && ready < challenged && challenged < scan && scan < posture && posture < teardown,
+            "The Production DAST scan must run after readiness and the anonymous-challenge check, and before the posture assertions and teardown.");
+
+        // GitHub Actions bounds: the job, the scan step (12-minute scan plus 30-second kill grace), and the separate
+        // rate-limit wait.
+        Assert.Equal("35", ReadTimeoutMinutes(workflow, "    name: Container smoke test\n"));
+        Assert.Equal("13", ReadTimeoutMinutes(workflow, "      - name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)\n"));
+        Assert.Equal("2", ReadTimeoutMinutes(workflow, "      - name: Wait for the scan's rate-limit window to expire\n"));
+        Assert.Contains("timeout --kill-after=30s 12m docker run", workflow, StringComparison.Ordinal);
+        Assert.Contains("--network host", workflow, StringComparison.Ordinal);
+        Assert.Contains("zap.sh -cmd -silent -host 127.0.0.1 -port 8090", workflow, StringComparison.Ordinal);
+        Assert.Contains("-autorun /zap/plans/reference-production-unauthenticated.yaml", workflow, StringComparison.Ordinal);
+        Assert.Contains("if: always() && steps.zap-production.outcome != 'skipped'", workflow, StringComparison.Ordinal);
+        Assert.Contains("-AllowedOrigin 'http://localhost:8080'", workflow, StringComparison.Ordinal);
+        Assert.Contains("-CanaryUrl 'http://localhost:8080/Account/Login?password=zap-passive-canary'", workflow, StringComparison.Ordinal);
+        Assert.Contains("name: dast-reference-production-unauthenticated", workflow, StringComparison.Ordinal);
+        Assert.Contains("retention-days: 7", workflow, StringComparison.Ordinal);
+        Assert.Contains("docker rm --force reference-zap-production", workflow, StringComparison.Ordinal);
+
+        // The loopback origin is the only include path.
+        Assert.Contains(
+            "includePaths:\n        - \"^http://localhost:8080/.*$\"\n      excludePaths:\n",
+            plan,
+            StringComparison.Ordinal);
+        // The exclusions are pinned as an exact set, so removing or adding one must update this test and the docs.
+        string[] expectedExclusions =
+        [
+            "^http://localhost:8080/External/.*$",
+            "^http://localhost:8080/signin-.*$",
+            "^http://localhost:8080/signout-.*$",
+            "^http://localhost:8080/Saml2.*$",
+            "^http://localhost:8080/Account/Logout.*$",
+            "^http://localhost:8080/api/v[^/]+/governance-evidence/notifications.*$",
+            "^http://localhost:8080/api/v[^/]+/governed-operations/.+$",
+            "^http://localhost:8080/api/v[^/]+/acknowledgments.*$",
+            "^http://localhost:8080/api/v[^/]+/capability-tokens.*$",
+            "^http://localhost:8080/Account/Demo.*$",
+            "^http://localhost:8080/governance-explorer/reset-database.*$",
+            "^http://localhost:8080/api/v[^/]+/governance-load-demonstration.*$",
+            "^http://localhost:8080/api/v[^/]+/failure-scenarios.*$",
+            "^http://localhost:8080/api/v[^/]+/decision-replay.*$",
+            "^http://localhost:8080/api/v[^/]+/policy-simulator.*$",
+            "^http://localhost:8080/api/v[^/]+/pipeline-inspector.*$",
+        ];
+        int excludeStart = plan.IndexOf("      excludePaths:\n", StringComparison.Ordinal);
+        int excludeEnd = plan.IndexOf("\n  parameters:", excludeStart, StringComparison.Ordinal);
+        Assert.True(excludeStart >= 0 && excludeEnd > excludeStart, "The plan's excludePaths block was not found.");
+        string[] actualExclusions = [.. plan[excludeStart..excludeEnd]
+            .Split('\n')
+            .Select(line => line.Trim())
+            .Where(line => line.StartsWith("- \"", StringComparison.Ordinal))
+            .Select(line => line[3..^1])
+            .Order(StringComparer.Ordinal)];
+        Assert.Equal(expectedExclusions.Order(StringComparer.Ordinal), actualExclusions);
+
+        Assert.Contains("postForm: false", plan, StringComparison.Ordinal);
+        Assert.Contains("scanOnlyInScope: true", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("activeScan", plan, StringComparison.Ordinal);
+
+        // Every URL ZAP requests directly (context URLs, the spider seed, and requestor seeds) is on the loopback origin,
+        // so no seed can contact the identity provider or any other host, with or without a path. Encoded parameter
+        // values, such as the non-local returnUrl fixture, are not URLs and are not matched here.
+        string[] planLines = [.. plan.Split('\n').Select(line => line.Trim())];
+        string[] seedUrls = [.. planLines
+            .Where(line => !line.StartsWith('#'))
+            .Select(line => line.StartsWith("url:", StringComparison.Ordinal) ? line[4..].Trim()
+                : line.StartsWith("- url:", StringComparison.Ordinal) ? line[6..].Trim()
+                : line.StartsWith("- http", StringComparison.Ordinal) ? line[2..].Trim()
+                : null)
+            .OfType<string>()];
+        Assert.NotEmpty(seedUrls);
+        Assert.All(seedUrls, url => Assert.StartsWith("http://localhost:8080/", url, StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            planLines.Where(line => !line.StartsWith('#')),
+            line => line.Contains("identity.example.invalid", StringComparison.OrdinalIgnoreCase));
+
+        // Requestor seeds are read-only.
+        string[] methods = [.. planLines.Where(line => line.StartsWith("method:", StringComparison.Ordinal))];
+        Assert.NotEmpty(methods);
+        Assert.All(methods, method => Assert.Equal("method: GET", method));
+    }
+
+    private static string ReadTimeoutMinutes(string workflow, string nameLine)
+    {
+        int start = workflow.IndexOf(nameLine, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Workflow entry '{nameLine.Trim()}' was not found.");
+        int bodyStart = start + nameLine.Length;
+        int nextStep = workflow.IndexOf("\n      - name:", bodyStart, StringComparison.Ordinal);
+        int nextKey = workflow.IndexOf("timeout-minutes:", bodyStart, StringComparison.Ordinal);
+        Assert.True(nextKey >= 0 && (nextStep < 0 || nextKey < nextStep), $"'{nameLine.Trim()}' has no timeout-minutes.");
+        int lineEnd = workflow.IndexOf('\n', nextKey);
+        return workflow[(nextKey + "timeout-minutes:".Length)..lineEnd].Trim();
+    }
+
     private static void AssertBaselinesInRange(string scope, JsonElement baseline)
     {
         foreach (string kind in new[] { "line", "branch" })
@@ -186,4 +301,8 @@ public sealed partial class RepositoryControlsTests
     // Job names are the four-space-indented `name:` keys directly under each job; step names are indented further.
     [GeneratedRegex(@"^    name:\s*(?<name>.+?)\s*$", RegexOptions.Multiline)]
     private static partial Regex JobNameRegex();
+
+    // The official ZAP image, pinned by an immutable sha256 digest rather than a mutable tag.
+    [GeneratedRegex(@"^  ZAP_IMAGE: ghcr\.io/zaproxy/zaproxy@sha256:[0-9a-f]{64} # \d+\.\d+\.\d+ \(stable\)$", RegexOptions.Multiline)]
+    private static partial Regex ZapImageRegex();
 }
