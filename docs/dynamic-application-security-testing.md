@@ -1,23 +1,58 @@
 # Dynamic Application Security Testing
 
-CI runs an [OWASP ZAP](https://www.zaproxy.org/) scan that observes ReferenceApplication as an external client. The
-scan was authorized by [AsiBackbone Organization Discussion #73](https://github.com/orgs/AsiBackbone/discussions/73)
-and is tracked by [issue #194](https://github.com/AsiBackbone/ReferenceApplication/issues/194). It follows the NCAT
+CI runs [OWASP ZAP](https://www.zaproxy.org/) scans that observe ReferenceApplication as an external client. The
+scans were authorized by [AsiBackbone Organization Discussion #73](https://github.com/orgs/AsiBackbone/discussions/73)
+and are tracked by [issue #194](https://github.com/AsiBackbone/ReferenceApplication/issues/194). They follow the NCAT
 pilot ([NetCoreApplicationTemplate#767](https://github.com/AsiBackbone/NetCoreApplicationTemplate/issues/767)): the
 same pinned scanner, the same loopback-only boundary, the same post-scan scope guard and passive-scan canary, and the
 same staged rollout.
 
-The scan is in **rollout stage 1: report-only**. It covers the Production-shaped host, unauthenticated. Alerts of any
-risk are published for triage and never fail CI yet. The scope guard and the canary do fail CI.
+The scans are in **rollout stage 2: report-only**. Two disposable hosts are scanned in the `Container smoke test` job:
 
-ReferenceApplication remains a non-production integration example. This scan is additional runtime evidence about a
-disposable CI host. It is not a security certification of the example or of any deployment built from it.
+| Phase | Host | Authentication | Plan |
+|:---|:---|:---|:---|
+| 1 | Development (`docker-compose.yml`, demo identity enabled) | Signed in as the Development demo identity | `.zap/reference-development-authenticated.yaml` |
+| 2 | Production-shaped (`docker-compose.yml` and `docker-compose.production.yml`, throwaway secrets) | Unauthenticated | `.zap/reference-production-unauthenticated.yaml` |
+
+Alerts of any risk are published for triage and never fail CI yet. The scope guard and the canary do fail CI, and so
+does a Development session that cannot be proven before crawling.
+
+ReferenceApplication remains a non-production integration example. These scans are additional runtime evidence about
+disposable CI hosts. They are not a security certification of the example or of any deployment built from it.
 
 ## What is scanned
 
-The `Container smoke test` job in `.github/workflows/ci.yml` starts the Production-shaped host from
-`docker-compose.yml` and `docker-compose.production.yml`, with throwaway secrets generated in
-`$RUNNER_TEMP/production-secrets`, and waits for `/health/ready`. It then:
+### Development host, authenticated
+
+The job serves the Development host from `docker-compose.yml` with the Development demo identity enabled, on Compose
+volumes created earlier in the same job, and asserts that the demo identity is registered. Then:
+
+1. **Sign in with the Development demo identity** requests `/Account/Login`, reads the antiforgery token from the demo
+   identity form, and posts it once to `/Account/DemoSignIn` with the administrator role and **without** the
+   `referenceapplication.consequential.execute` capability. The demo identity has no password; it is the existing
+   Development-only control, and no credential, cookie, or token is committed anywhere. The antiforgery token and every
+   authentication cookie value are masked in the log as soon as they are read.
+2. The same step **proves authentication before any crawling**: with the session cookie, `/governance-explorer` must
+   answer `200` and render the demo actor (`Signed in as Governance demo actor`) with the administrator view. Without
+   the cookie, the same request must be challenged with the cookie scheme's `302` to `/Account/Login` on the same
+   origin. Anything else fails the job before ZAP starts.
+3. ZAP runs `.zap/reference-development-authenticated.yaml` with the session (see [Session handling](#session-handling)).
+   Its first request repeats the authentication check from inside ZAP: `/governance-explorer` must answer `200`. A
+   different status is a plan warning, the plan sets `failOnWarning: true`, so ZAP stops before the spider, and the
+   workflow fails on that exit code. A failed or expired session therefore never scans as anonymous.
+4. The job summarizes and uploads the reports, removes the ZAP container and the session, and then removes the
+   Development containers **and their volumes** before the Production-shaped phase starts on fresh volumes.
+
+The Development host registers the demonstration features that Production never does: the governance explorer's
+demonstration controls, the pipeline inspector, failure scenarios, decision replay, the policy simulator, and the
+load demonstration. The scan covers their read-only, authenticated surface: the explorer page and its administrator
+view, the pipeline snapshot, the failure-scenario and decision-replay lists, an evidence lookup that answers `404`,
+the account pages while signed in, health probes, public API behavior, and error handling.
+
+### Production-shaped host, unauthenticated
+
+The job then starts the Production-shaped host from `docker-compose.yml` and `docker-compose.production.yml`, with
+throwaway secrets generated in `$RUNNER_TEMP/production-secrets`, and waits for `/health/ready`. It then:
 
 1. checks with `curl` that anonymous requests for a protected page (`/governance-explorer`) and a protected API
    (`/api/v1/governance-evidence/...`) are challenged locally: answered with `401` or `403`, or with the cookie scheme's
@@ -32,34 +67,56 @@ identity, and every Development-only demonstration feature switched off. Scannin
 behavior an operator would deploy: security headers, cookies, redirects, error handling, health endpoints, public API
 responses (including the deprecated API version), host filtering, and the anonymous authorization challenge.
 
+## Session handling
+
+The Development session is synthetic, short-lived, and bound to a disposable host:
+
+* It is created at runtime by the workflow, never by ZAP, through the existing Development demo identity. ZAP never
+  signs in or out: `/Account/Demo*` and `/Account/Logout*` are excluded, and ZAP sends GET requests only.
+* Only the authentication cookie (or its chunks) is kept, as a `Cookie` header value in
+  `$RUNNER_TEMP/development-session/cookie-header`, in a directory readable by the runner user only. The sign-in
+  response headers, the antiforgery cookie jar, and the explorer page used for verification are deleted as soon as
+  they have been read.
+* ZAP receives the value through its built-in `ZAP_AUTH_HEADER`, `ZAP_AUTH_HEADER_VALUE`, and `ZAP_AUTH_HEADER_SITE`
+  environment variables. The value is passed to `docker run` by variable name, so it never appears on a command line,
+  and ZAP adds it only to requests whose host is `localhost`. The plan itself contains no session material, header
+  rule, or authentication configuration.
+* After the scan, the step searches every report file for each cookie value. If one is found, all reports are
+  deleted before upload and the job fails.
+* The cookie is protected by the Development host's data-protection key ring, which lives on a Compose volume that the
+  job removes after the phase. The `Remove OWASP ZAP container and Development session` step deletes
+  `$RUNNER_TEMP/development-session` on every outcome.
+
 ## Scope boundary
 
-The scan is loopback-only and disposable by construction:
+Both scans are loopback-only and disposable by construction:
 
 * The only target is `http://localhost:8080`. Compose publishes that port on `127.0.0.1` only, and ZAP reaches it
   through `--network host`. The host name is `localhost` because the Production-shaped host accepts only that `Host`
   header.
-* The ZAP context includes only `http://localhost:8080/.*`. The spider does not leave that context, and passive rules
+* Each ZAP context includes only `http://localhost:8080/.*`. The spider does not leave that context, and passive rules
   analyze in-scope traffic only.
 * ZAP never follows the OpenID Connect challenge, so it never contacts `identity.example.invalid`, a public site, a
   CDN, or any third party. The default challenge scheme is the local cookie, which redirects to `/Account/Login` on the
-  same origin, and the only route that issues the external challenge is excluded (see the table below).
+  same origin, and the only route that issues the external challenge is excluded (see the tables below).
 * Excludes apply only to URLs the spider discovers. ZAP requests the context URLs, the spider seed, and the requestor
-  URLs directly. They are limited to anonymous routes that answer without redirecting, plus `/governance-explorer`,
-  whose challenge is checked first and can redirect only to `/Account/Login` on the same origin.
+  URLs directly. In the Production-shaped plan they are limited to anonymous routes that answer without redirecting,
+  plus `/governance-explorer`, whose challenge is checked first and can redirect only to `/Account/Login` on the same
+  origin. In the Development plan they are limited to read-only routes, none of which matches an exclusion; a test
+  enforces that.
 * ZAP runs with `-silent`, which stops update checks and other unsolicited requests. Its own proxy listens on
-  `127.0.0.1:8090`, because the application already holds port 8080 on the host network. The ZAP container receives no
-  application secret.
-* After the scan, `scripts/Write-ZapDastSummary.ps1` checks every site and alert instance in the JSON report, and every
+  `127.0.0.1:8090`, because the application already holds port 8080 on the host network. The Production-shaped scan
+  receives no application secret; the Development scan receives only the session cookie described above.
+* After each scan, `scripts/Write-ZapDastSummary.ps1` checks every site and alert instance in the JSON report, and every
   URL in ZAP's session, exported as a plain URL list. **Any URL outside `http://localhost:8080` fails the job,** whatever
-  the alerts say. The scope guard detects an out-of-scope request after the fact; the seed and exclusion rules above are
-  what prevent one.
-* Never point the plan at a shared, public, or production deployment. A scan of any other environment needs its own
+  the alerts say. The scope guard detects an out-of-scope request after the fact; the seed and exclusion rules are what
+  prevent one.
+* Never point either plan at a shared, public, or production deployment. A scan of any other environment needs its own
   authorization.
 
-### Exclusions
+### Production-shaped exclusions
 
-Every exclusion in the plan, and why:
+Every exclusion in `.zap/reference-production-unauthenticated.yaml`, and why:
 
 | Pattern (under `http://localhost:8080`) | Reason |
 |:---|:---|
@@ -79,30 +136,59 @@ Production never registers the Development-only routes, and the posture step ass
 component is registered. They are excluded anyway, so a regression that registered one could not be driven by the
 scanner.
 
+### Development exclusions
+
+The Development plan reuses the Production-shaped set, except that the Development-only routes this host really
+registers keep their read-only views in scope. Every exclusion in `.zap/reference-development-authenticated.yaml`, and
+why:
+
+| Pattern (under `http://localhost:8080`) | Reason |
+|:---|:---|
+| `/External/*` | Issues the challenge that redirects to an external identity provider |
+| `/signin-*`, `/signout-*`, `/Saml2*` | Receive external provider callbacks and sign-out responses |
+| `/Account/Logout*` | Would end the scan's session. POST-only |
+| `/Account/Demo*` | Demo sign-in issues the session. The workflow signs in once before ZAP starts; ZAP never repeats it |
+| `/api/v*/governance-evidence/notifications*` | Server-sent event stream that holds the connection open |
+| `/api/v*/governed-operations/*` | Consequential and governed operations. POST-only. The read-only `/api/v1/governed-operations` description stays in scope |
+| `/api/v*/acknowledgments*`, `/api/v*/capability-tokens*` | State-changing acknowledgment submission and capability-token issuance |
+| `/governance-explorer/reset-database*` | Resets the demonstration database |
+| `/api/v*/governance-load-demonstration*` | Load demonstration: start, cancel, and its event stream |
+| `/api/v*/policy-simulator*` | Policy simulator. POST-only |
+| `/api/v*/failure-scenarios/*` | Arming or running a failure scenario, clearing a delivery fault, and run reads. The read-only `/api/v1/failure-scenarios` list stays in scope |
+| `/api/v*/decision-replay/decisions/*` | Replaying a persisted decision, and the per-decision reads beside it. The read-only `/api/v1/decision-replay/decisions` list stays in scope |
+
+The pipeline inspector's read-only `/api/v1/pipeline-inspector/snapshot` is in scope in Development. The session has
+no consequential-execution capability, so even a consequential route reached by mistake would be denied by the host's
+own authorization; the exclusions mean the scanner never tries.
+
 ## Scan configuration
 
-The plan uses the ZAP Automation Framework. Stage 1 runs these jobs:
+The plans use the ZAP Automation Framework and run the same jobs:
 
 | Job | Purpose | Bound |
 |:---|:---|:---|
 | `passiveScan-config` | Passive rules scan in-scope traffic only, with no per-rule alert cap | - |
-| `requestor` | Requests the passive-scan canary (below), then seeds health probes, public API routes (including the deprecated `v0.9` version), the challenged `/governance-explorer`, and error paths: an unknown route, a direct request for the error page, and a non-local `returnUrl` that the login page rejects with `400` | - |
-| `spider` | Starts at `/` and discovers linked pages with GET requests. Forms are parsed but never submitted | 3 minutes, depth 5 |
+| `requestor` | Development: first the authentication check (`/governance-explorer` must answer `200`), then the passive-scan canary and the read-only seeds above. Production-shaped: the passive-scan canary, then health probes, public API routes (including the deprecated `v0.9` version), the challenged `/governance-explorer`, and error paths: an unknown route, a direct request for the error page, and a non-local `returnUrl` that the login page rejects with `400` | - |
+| `spider` | Starts at `/governance-explorer` (Development) or `/` (Production-shaped) and discovers linked pages with GET requests. Forms are parsed but never submitted | 3 minutes, depth 5 |
 | `passiveScan-wait` | Waits for passive analysis to finish | 3 minutes |
-| `export` | Writes every URL in the session to `reference-production-unauthenticated-urls.txt` for the scope guard | - |
-| `report` | Writes `reference-production-unauthenticated-report.json` and `.html` | - |
+| `export` | Writes every URL in the session to `<plan>-urls.txt` for the scope guard | - |
+| `report` | Writes `<plan>-report.json` and `.html` | - |
 
-There is no active scan. A strictly time-bounded active scan may be introduced only after the target and exclusions
+There is no active scan. A strictly time-bounded active scan may be introduced only after the targets and exclusions
 are proven by the report-only runs.
 
-The whole container run is bounded by `timeout 12m`, the step has a 13-minute `timeout-minutes` backstop, and the job
-has a 35-minute bound. ZAP exit code `2` (plan warnings) is reported as a workflow warning. Any other non-zero exit code,
-including a timeout, fails the job.
+Each container run is bounded by `timeout 12m`, each scan step has a 13-minute `timeout-minutes` backstop, the
+Development sign-in step has a 2-minute bound, and the job has a 50-minute bound. For the Production-shaped plan, ZAP
+exit code `2` (plan warnings) is reported as a workflow warning. The Development plan sets `failOnWarning: true`, so
+exit code `2` there means a warning, such as the authentication check, stopped the plan, and it fails the job. Any
+other non-zero exit code, including a timeout, fails the job.
 
-The scan and the posture assertions share one rate-limit partition (60 requests in a fixed 60-second window). A
-separate step, bounded at 2 minutes, therefore waits 60 seconds before the posture assertions, so they are never
-answered with `429`. The wait is outside the scan step, so it never counts against the scan's bound. Some scanner
-requests may themselves be answered with `429`; that is the host's documented rate limiting, and the reports show it.
+The Production-shaped scan and its posture assertions share one rate-limit partition (60 requests in a fixed
+60-second window). A separate step, bounded at 2 minutes, therefore waits 60 seconds before the posture assertions, so
+they are never answered with `429`. The wait is outside the scan step, so it never counts against the scan's bound. The
+Development host allows 300 requests per 60 seconds and is removed straight after its scan, so it needs no wait. Some
+scanner requests may themselves be answered with `429`; that is the host's documented rate limiting, and the reports
+show it.
 
 The image is the official ZAP stable image, `ghcr.io/zaproxy/zaproxy`, pinned by immutable digest in the `ZAP_IMAGE`
 variable at the top of `ci.yml`, with a trailing comment recording the matching version. It is the same digest the NCAT
@@ -110,38 +196,84 @@ pilot uses. When updating it, resolve the new `stable` digest and update the dig
 
 ### Passive-scan canary
 
-A report with no alerts is only meaningful if the passive scanner actually analyzed the traffic. The requestor therefore
-first requests `/Account/Login?password=zap-passive-canary`. The login page ignores the synthetic parameter, but ZAP
-rule 10024 (*Information Disclosure - Sensitive Information in URL*) always flags it. The summary script **fails the job
-if rule 10024 raised no alert on that URL**. The canary appears in the report as a single Informational alert. Triage
-records it as an intentional fixture, not a finding.
+A report with no alerts is only meaningful if the passive scanner actually analyzed the traffic. Each requestor
+therefore requests a URL with a synthetic `password` parameter: `/governance-explorer?password=zap-passive-canary` in
+Development, an authenticated page, and `/Account/Login?password=zap-passive-canary` on the Production-shaped host. The
+pages ignore the parameter, but ZAP rule 10024 (*Information Disclosure - Sensitive Information in URL*) always flags
+it. The summary script **fails the job if rule 10024 raised no alert on that URL**. The canary appears in each report as
+an Informational alert. Triage records it as an intentional fixture, not a finding.
 
 ## Results
 
-The job publishes:
+The job publishes, for each phase:
 
-* A **job summary** with the environment (Production-shaped), authentication state (unauthenticated), revision,
-  scanner image digest, ZAP version, scan duration, number of requested URLs, scope-guard and canary results, and
-  alert counts by risk with one row per alert type.
-* A **`dast-reference-production-unauthenticated` artifact** with the JSON and HTML reports, the URL list, and the
-  summary. It is kept for 7 days and uploaded on both success and failure.
+* A **job summary** with the environment, authentication state, revision, scanner image digest, ZAP version, scan
+  duration, number of requested URLs, scope-guard and canary results, and alert counts by risk with one row per alert
+  type.
+* An artifact with the JSON and HTML reports, the URL list, and the summary:
+  **`dast-reference-development-authenticated`** and **`dast-reference-production-unauthenticated`**. Each is kept
+  for 7 days and uploaded on both success and failure.
 
 The job keeps `permissions: contents: read`. The scanner never creates or updates GitHub issues, and it never uploads
-results to code scanning. The reports contain responses from a host with throwaway secrets only; the secrets
-themselves are masked in the log, are never passed to ZAP, and are never uploaded.
+results to code scanning. The reports contain responses from disposable hosts only. The Production-shaped secrets and
+the Development session are masked in the log and never uploaded; the Development reports are searched for the session
+before upload.
 
 ## Cleanup
 
-The ZAP container runs with `--rm` and a fixed name, `reference-zap-production`. A `Remove OWASP ZAP container` step
-runs with `always()` and force-removes it. The existing `Remove Production containers, volumes, and secrets` step also
-runs with `always()`: it removes the application containers, their volumes, and `$RUNNER_TEMP/production-secrets`. Both
-run after a successful, failed, timed-out, or cancelled scan.
+Each ZAP container runs with `--rm` and a fixed name, `reference-zap-development` or `reference-zap-production`.
+These steps run with `always()`, after a successful, failed, timed-out, or cancelled scan:
+
+* `Remove OWASP ZAP container and Development session` force-removes `reference-zap-development` and deletes
+  `$RUNNER_TEMP/development-session`.
+* `Remove containers and volumes` removes the Development containers and their volumes, including the demonstration
+  database and the key ring that protects the session cookie.
+* `Remove OWASP ZAP container` force-removes `reference-zap-production`.
+* `Remove Production containers, volumes, and secrets` removes the Production-shaped containers, their volumes, and
+  `$RUNNER_TEMP/production-secrets`.
 
 ## Local reproduction
 
-Prerequisites: Docker on Linux (or Docker Desktop with host networking enabled), OpenSSL, and PowerShell 7. From the
-repository root, create the throwaway secrets exactly as the `Prepare test-only Production secrets` step in `ci.yml`
-does, with `RUNNER_TEMP` set to a scratch directory outside the repository. Then:
+Prerequisites: Docker on Linux (or Docker Desktop with host networking enabled), curl, and PowerShell 7. Run from the
+repository root, with `RUNNER_TEMP` set to a scratch directory outside the repository. Never point either plan at
+anything but a disposable local host.
+
+```bash
+ZAP_IMAGE="$(sed -n 's/^  ZAP_IMAGE: \([^ ]*\).*/\1/p' .github/workflows/ci.yml)"
+```
+
+### Development, authenticated
+
+```bash
+docker compose up --build --detach
+curl --fail --retry 30 --retry-delay 2 --retry-all-errors http://localhost:8080/health/ready
+```
+
+Then run the `run:` script of the `Sign in with the Development demo identity` step in `ci.yml` with `bash`. It writes
+`$RUNNER_TEMP/development-session/cookie-header` and fails unless the session is proven. Continue with:
+
+```bash
+mkdir -p ./artifacts/dast/development-authenticated && chmod 0777 ./artifacts/dast/development-authenticated
+ZAP_AUTH_HEADER_VALUE="$(cat "$RUNNER_TEMP/development-session/cookie-header")" \
+docker run --rm --network host \
+  --env ZAP_AUTH_HEADER=Cookie --env ZAP_AUTH_HEADER_SITE=localhost --env ZAP_AUTH_HEADER_VALUE \
+  --volume "$PWD/.zap:/zap/plans:ro" \
+  --volume "$PWD/artifacts/dast/development-authenticated:/zap/wrk:rw" \
+  "$ZAP_IMAGE" zap.sh -cmd -silent -host 127.0.0.1 -port 8090 \
+  -autorun /zap/plans/reference-development-authenticated.yaml
+
+pwsh ./scripts/Write-ZapDastSummary.ps1 \
+  -ReportPath ./artifacts/dast/development-authenticated/reference-development-authenticated-report.json \
+  -UrlListPath ./artifacts/dast/development-authenticated/reference-development-authenticated-urls.txt \
+  -CanaryUrl 'http://localhost:8080/governance-explorer?password=zap-passive-canary'
+
+docker compose down --volumes
+rm -rf "$RUNNER_TEMP/development-session"
+```
+
+### Production-shaped, unauthenticated
+
+Create the throwaway secrets exactly as the `Prepare test-only Production secrets` step in `ci.yml` does. Then:
 
 ```bash
 compose=(docker compose --env-file "$RUNNER_TEMP/production-secrets/production.env" \
@@ -150,7 +282,6 @@ compose=(docker compose --env-file "$RUNNER_TEMP/production-secrets/production.e
 curl --fail --retry 30 --retry-delay 2 --retry-all-errors http://localhost:8080/health/ready
 
 mkdir -p ./artifacts/dast/production-unauthenticated && chmod 0777 ./artifacts/dast/production-unauthenticated
-ZAP_IMAGE="$(sed -n 's/^  ZAP_IMAGE: \([^ ]*\).*/\1/p' .github/workflows/ci.yml)"
 docker run --rm --network host \
   --volume "$PWD/.zap:/zap/plans:ro" \
   --volume "$PWD/artifacts/dast/production-unauthenticated:/zap/wrk:rw" \
@@ -171,26 +302,29 @@ suppression logic. CI runs it in the `Build and test` job, so a regression fails
 
 ## Alert triage
 
-Classify every alert in the report into exactly one category:
+Classify every alert in the reports into exactly one category:
 
 | Category | Meaning | Action |
 |:---|:---|:---|
 | Defect | The host behaves insecurely | Fix it with a test through the normal issue and PR process. Report anything exploitable privately under `SECURITY.md` instead of in a public issue |
 | Acceptable platform behavior | Intended ASP.NET Core or application behavior that the rule does not account for | Record a narrow suppression (stage 3) |
 | Scanner limitation | A false positive or a rule that cannot judge this response correctly | Record a narrow suppression (stage 3) |
-| Out of scope | The finding concerns something the scan does not assure, such as an excluded route | Document it. Do not widen the scan to chase it |
+| Out of scope | The finding concerns something the scan does not assure, such as an excluded route or a Development-only demonstration feature | Document it. Do not widen the scan to chase it |
+
+Triage Development findings with the host in mind: some behavior, such as the demo identity and the demonstration
+features, exists only in Development and never ships in the Production-shaped host.
 
 The summary script already supports rule- and URL-scoped suppressions with a rationale, an owner, and a review
 condition, and rejects broad patterns. The suppression file and the alert gate are introduced in the later stages.
 
 ## Rollout
 
-1. **Production-shaped, unauthenticated, report-only (current).** Bounded spider and passive analysis, reports, job
+1. **Production-shaped, unauthenticated, report-only (done).** Bounded spider and passive analysis, reports, job
    summary, anonymous-challenge check, scope guard, and passive-scan canary.
-2. **Development, authenticated, report-only (planned).** `.zap/reference-development-authenticated.yaml` will scan a
-   separately bounded Development/demo host on fresh disposable data. It must establish a synthetic session at runtime,
-   mask it, never commit a cookie or token, and prove authentication on one harmless authenticated route before
-   crawling; a failed sign-in must fail or skip, never scan as anonymous.
+2. **Development, authenticated, report-only (current).** `.zap/reference-development-authenticated.yaml` scans the
+   Development host on the job's own disposable volumes, with a synthetic demo session created at runtime, masked,
+   never committed, and proven on `/governance-explorer` before crawling. A failed sign-in or session check fails the
+   job instead of scanning as anonymous.
 3. **Human review and narrow baseline dispositions** in a reviewed suppression file.
 4. **Controlled regression** proving that an unsuppressed alert is detected, using a test-only insecure response that
    is removed afterwards.
@@ -198,14 +332,15 @@ condition, and rejects broad patterns. The suppression file and the alert gate a
 
 ## Limits of the assurance
 
-This scan supports a narrow claim: an unauthenticated ZAP spider and passive analysis of the Production-shaped CI host,
-on loopback, found the reported alerts. It does not show that the application, or any deployment built from it, is
-secure.
+These scans support a narrow claim: a ZAP spider and passive analysis of the signed-in Development CI host and the
+unauthenticated Production-shaped CI host, on loopback, found the reported alerts. They do not show that the
+application, or any deployment built from it, is secure.
 
-In particular, the scan does not cover:
+In particular, the scans do not cover:
 
-* authenticated pages, or any authorization rule behind the sign-in, until stage 2;
-* the excluded routes listed above;
+* identities other than the one demo session (administrator role, no consequential-execution capability), so they do
+  not show that authorization rules hold for other roles or claims;
+* the excluded routes listed above, including every state-changing and streaming route;
 * active attacks such as injection, until a bounded active scan is added;
 * TLS, the ingress proxy, real identity providers, or hosting infrastructure; or
 * AsiBackbone governance decisions, business rules, and abuse cases, which need authorization tests, threat modeling,

@@ -184,7 +184,7 @@ public sealed partial class RepositoryControlsTests
 
         // GitHub Actions bounds: the job, the scan step (12-minute scan plus 30-second kill grace), and the separate
         // rate-limit wait.
-        Assert.Equal("35", ReadTimeoutMinutes(workflow, "    name: Container smoke test\n"));
+        Assert.Equal("50", ReadTimeoutMinutes(workflow, "    name: Container smoke test\n"));
         Assert.Equal("13", ReadTimeoutMinutes(workflow, "      - name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)\n"));
         Assert.Equal("2", ReadTimeoutMinutes(workflow, "      - name: Wait for the scan's rate-limit window to expire\n"));
         Assert.Contains("timeout --kill-after=30s 12m docker run", workflow, StringComparison.Ordinal);
@@ -223,17 +223,163 @@ public sealed partial class RepositoryControlsTests
             "^http://localhost:8080/api/v[^/]+/policy-simulator.*$",
             "^http://localhost:8080/api/v[^/]+/pipeline-inspector.*$",
         ];
-        int excludeStart = plan.IndexOf("      excludePaths:\n", StringComparison.Ordinal);
-        int excludeEnd = plan.IndexOf("\n  parameters:", excludeStart, StringComparison.Ordinal);
-        Assert.True(excludeStart >= 0 && excludeEnd > excludeStart, "The plan's excludePaths block was not found.");
-        string[] actualExclusions = [.. plan[excludeStart..excludeEnd]
-            .Split('\n')
-            .Select(line => line.Trim())
-            .Where(line => line.StartsWith("- \"", StringComparison.Ordinal))
-            .Select(line => line[3..^1])
-            .Order(StringComparer.Ordinal)];
-        Assert.Equal(expectedExclusions.Order(StringComparer.Ordinal), actualExclusions);
+        Assert.Equal(expectedExclusions.Order(StringComparer.Ordinal), ReadPlanExclusions(plan));
 
+        AssertPassiveLoopbackOnlyGetPlan(plan);
+    }
+
+    /// <summary>
+    /// Verifies that the OWASP ZAP scan of the signed-in Development host (#194, rollout stage 2) is fail-closed,
+    /// bounded, loopback-only, and report-only: the workflow signs in once through the Development demo identity with
+    /// the administrator role and without the consequential-execution capability, proves the session on the explorer
+    /// and the anonymous challenge before ZAP starts, hands ZAP the masked cookie only through the environment, fails on
+    /// any plan warning (so a failed authentication check never scans as anonymous), never uploads a report carrying the
+    /// session, and removes the session and the Development host's volumes before the Production-shaped phase.
+    /// </summary>
+    [Fact]
+    public void Ci_DevelopmentDast_IsAuthenticatedFailClosedLoopbackOnlyAndReported()
+    {
+        string workflow = RepositoryFiles.ReadAllText(_ciWorkflowPath);
+        string plan = RepositoryFiles.ReadAllText(".zap/reference-development-authenticated.yaml");
+
+        int serve = workflow.IndexOf("name: Serve the Development demonstration database", StringComparison.Ordinal);
+        int signIn = workflow.IndexOf("name: Sign in with the Development demo identity", StringComparison.Ordinal);
+        int scan = workflow.IndexOf("name: Run OWASP ZAP DAST scan (Development, authenticated)", StringComparison.Ordinal);
+        int summary = workflow.IndexOf("name: Summarize OWASP ZAP DAST results (Development, authenticated)", StringComparison.Ordinal);
+        int upload = workflow.IndexOf("name: Upload OWASP ZAP DAST reports (Development, authenticated)", StringComparison.Ordinal);
+        int cleanup = workflow.IndexOf("name: Remove OWASP ZAP container and Development session", StringComparison.Ordinal);
+        int teardown = workflow.IndexOf("name: Remove containers and volumes", StringComparison.Ordinal);
+        int production = workflow.IndexOf("name: Prepare test-only Production secrets", StringComparison.Ordinal);
+        Assert.True(
+            serve >= 0 && serve < signIn && signIn < scan && scan < summary && summary < upload && upload < cleanup &&
+                cleanup < teardown && teardown < production,
+            "The Development DAST scan must run after the demo host is served and the session is verified, and before the Development teardown and the Production-shaped phase.");
+
+        // Bounds: the sign-in, and the scan step (12-minute scan plus 30-second kill grace).
+        Assert.Equal("2", ReadTimeoutMinutes(workflow, "      - name: Sign in with the Development demo identity\n"));
+        Assert.Equal("13", ReadTimeoutMinutes(workflow, "      - name: Run OWASP ZAP DAST scan (Development, authenticated)\n"));
+        string scanStep = ReadStep(workflow, "Run OWASP ZAP DAST scan (Development, authenticated)");
+        Assert.Contains("timeout --kill-after=30s 12m docker run", scanStep, StringComparison.Ordinal);
+        Assert.Contains("--name reference-zap-development", scanStep, StringComparison.Ordinal);
+        Assert.Contains("--network host", scanStep, StringComparison.Ordinal);
+        Assert.Contains("zap.sh -cmd -silent -host 127.0.0.1 -port 8090", scanStep, StringComparison.Ordinal);
+        Assert.Contains("-autorun /zap/plans/reference-development-authenticated.yaml", scanStep, StringComparison.Ordinal);
+
+        // The session: one demo sign-in with the administrator role and without the consequential capability, masked,
+        // proven on the explorer, with the anonymous request challenged locally, and handed to ZAP by variable name for
+        // localhost only. Exit code 2 (a plan warning, such as the authentication check) fails the job.
+        string signInStep = ReadStep(workflow, "Sign in with the Development demo identity");
+        Assert.Contains("http://localhost:8080/Account/DemoSignIn", signInStep, StringComparison.Ordinal);
+        Assert.Contains("--data-urlencode 'administrator=true'", signInStep, StringComparison.Ordinal);
+        Assert.DoesNotContain("consequentialCapability", signInStep, StringComparison.Ordinal);
+        Assert.Contains("echo \"::add-mask::$token\"", signInStep, StringComparison.Ordinal);
+        Assert.Contains("echo \"::add-mask::${pair#*=}\"", signInStep, StringComparison.Ordinal);
+        Assert.Contains("Signed in as <strong>Governance demo actor</strong>", signInStep, StringComparison.Ordinal);
+        Assert.Contains("data-can-view-evidence=\"true\"", signInStep, StringComparison.Ordinal);
+        Assert.Contains("302:http://localhost:8080/Account/Login\\?*) ;;", signInStep, StringComparison.Ordinal);
+        Assert.Contains("--env ZAP_AUTH_HEADER=Cookie", scanStep, StringComparison.Ordinal);
+        Assert.Contains("--env ZAP_AUTH_HEADER_SITE=localhost", scanStep, StringComparison.Ordinal);
+        Assert.Contains("--env ZAP_AUTH_HEADER_VALUE \\\n", scanStep, StringComparison.Ordinal);
+        Assert.DoesNotContain("--env ZAP_AUTH_HEADER_VALUE=", workflow, StringComparison.Ordinal);
+        Assert.Contains("2) echo \"::error title=OWASP ZAP::The automation plan stopped on a warning", scanStep, StringComparison.Ordinal);
+        Assert.Contains("A report contained the session cookie; the reports were deleted.", scanStep, StringComparison.Ordinal);
+
+        // Report-only results on every outcome, kept briefly, and unconditional removal of the scanner and the session.
+        Assert.Contains("if: always() && steps.zap-development.outcome != 'skipped'", workflow, StringComparison.Ordinal);
+        string summaryStep = ReadStep(workflow, "Summarize OWASP ZAP DAST results (Development, authenticated)");
+        Assert.Contains("-AllowedOrigin 'http://localhost:8080'", summaryStep, StringComparison.Ordinal);
+        Assert.Contains("-CanaryUrl 'http://localhost:8080/governance-explorer?password=zap-passive-canary'", summaryStep, StringComparison.Ordinal);
+        Assert.DoesNotContain("-FailOnRisk", summaryStep, StringComparison.Ordinal);
+        string uploadStep = ReadStep(workflow, "Upload OWASP ZAP DAST reports (Development, authenticated)");
+        Assert.Contains("name: dast-reference-development-authenticated", uploadStep, StringComparison.Ordinal);
+        Assert.Contains("retention-days: 7", uploadStep, StringComparison.Ordinal);
+        string cleanupStep = ReadStep(workflow, "Remove OWASP ZAP container and Development session");
+        Assert.Contains("if: always()", cleanupStep, StringComparison.Ordinal);
+        Assert.Contains("docker rm --force reference-zap-development", cleanupStep, StringComparison.Ordinal);
+        Assert.Contains("rm -rf \"$RUNNER_TEMP/development-session\"", cleanupStep, StringComparison.Ordinal);
+        string teardownStep = ReadStep(workflow, "Remove containers and volumes");
+        Assert.Contains("if: always()", teardownStep, StringComparison.Ordinal);
+        Assert.Contains("docker compose down --volumes", teardownStep, StringComparison.Ordinal);
+
+        // The plan: any warning stops it, and the first request, before the spider, is the authentication check.
+        Assert.Contains("    failOnError: true\n    # ", plan, StringComparison.Ordinal);
+        Assert.Contains("    failOnWarning: true\n", plan, StringComparison.Ordinal);
+        int requestor = plan.IndexOf("  - type: requestor\n", StringComparison.Ordinal);
+        int spider = plan.IndexOf("  - type: spider\n", StringComparison.Ordinal);
+        int firstRequest = plan.IndexOf("      - url:", requestor, StringComparison.Ordinal);
+        Assert.True(requestor >= 0 && requestor < spider, "The requestor must run before the spider.");
+        Assert.StartsWith(
+            "      - url: http://localhost:8080/governance-explorer\n" +
+            "        name: authenticated-session-check\n" +
+            "        method: GET\n" +
+            "        responseCode: 200\n",
+            plan[firstRequest..],
+            StringComparison.Ordinal);
+
+        // No session material, header injection, or sign-in in the plan: the session comes only from the environment.
+        string[] planCode = [.. plan.Split('\n').Select(line => line.Trim()).Where(line => !line.StartsWith('#'))];
+        Assert.DoesNotContain(planCode, line => line.StartsWith("headers:", StringComparison.Ordinal));
+        Assert.DoesNotContain(planCode, line => line.Contains("replacer", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(planCode, line => line.Contains("ReferenceApplication.Web.Authentication", StringComparison.Ordinal));
+        Assert.DoesNotContain(planCode, line => line.Contains("authentication:", StringComparison.Ordinal));
+
+        Assert.Contains(
+            "includePaths:\n        - \"^http://localhost:8080/.*$\"\n      excludePaths:\n",
+            plan,
+            StringComparison.Ordinal);
+        // The exclusions are pinned as an exact set. Compared with the Production-shaped plan, the Development routes
+        // that are registered here keep only their read-only lists and the pipeline snapshot in scope; every
+        // state-changing, streaming, sign-in, and sign-out route stays excluded.
+        string[] expectedExclusions =
+        [
+            "^http://localhost:8080/External/.*$",
+            "^http://localhost:8080/signin-.*$",
+            "^http://localhost:8080/signout-.*$",
+            "^http://localhost:8080/Saml2.*$",
+            "^http://localhost:8080/Account/Logout.*$",
+            "^http://localhost:8080/Account/Demo.*$",
+            "^http://localhost:8080/api/v[^/]+/governance-evidence/notifications.*$",
+            "^http://localhost:8080/api/v[^/]+/governed-operations/.+$",
+            "^http://localhost:8080/api/v[^/]+/acknowledgments.*$",
+            "^http://localhost:8080/api/v[^/]+/capability-tokens.*$",
+            "^http://localhost:8080/governance-explorer/reset-database.*$",
+            "^http://localhost:8080/api/v[^/]+/governance-load-demonstration.*$",
+            "^http://localhost:8080/api/v[^/]+/policy-simulator.*$",
+            "^http://localhost:8080/api/v[^/]+/failure-scenarios/.+$",
+            "^http://localhost:8080/api/v[^/]+/decision-replay/decisions/.+$",
+        ];
+        string[] exclusions = ReadPlanExclusions(plan);
+        Assert.Equal(expectedExclusions.Order(StringComparer.Ordinal), exclusions);
+
+        // The state-changing and streaming routes the Development host registers are excluded, and no seed is.
+        Regex[] excluded = [.. exclusions.Select(pattern => new Regex(pattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))];
+        string[] mustBeExcluded =
+        [
+            "http://localhost:8080/Account/DemoSignIn",
+            "http://localhost:8080/Account/Logout",
+            "http://localhost:8080/governance-explorer/reset-database",
+            "http://localhost:8080/api/v1/governance-load-demonstration/start",
+            "http://localhost:8080/api/v1/governance-load-demonstration/cancel",
+            "http://localhost:8080/api/v1/governance-load-demonstration/notifications",
+            "http://localhost:8080/api/v1/governance-evidence/notifications",
+            "http://localhost:8080/api/v1/failure-scenarios/delivery-fault",
+            "http://localhost:8080/api/v1/failure-scenarios/runs/run-1/clear-delivery-fault",
+            "http://localhost:8080/api/v1/decision-replay/decisions/receipt-1/replay",
+            "http://localhost:8080/api/v1/policy-simulator/evaluate",
+            "http://localhost:8080/api/v1/governed-operations/consequential",
+            "http://localhost:8080/api/v1/acknowledgments",
+            "http://localhost:8080/api/v1/capability-tokens",
+            "http://localhost:8080/External/Challenge?provider=oidc",
+        ];
+        Assert.All(mustBeExcluded, url => Assert.Contains(excluded, regex => regex.IsMatch(url)));
+        string[] seedUrls = ReadPlanSeedUrls(plan);
+        Assert.All(seedUrls, url => Assert.DoesNotContain(excluded, regex => regex.IsMatch(url)));
+
+        AssertPassiveLoopbackOnlyGetPlan(plan);
+    }
+
+    private static void AssertPassiveLoopbackOnlyGetPlan(string plan)
+    {
         Assert.Contains("postForm: false", plan, StringComparison.Ordinal);
         Assert.Contains("scanOnlyInScope: true", plan, StringComparison.Ordinal);
         Assert.DoesNotContain("activeScan", plan, StringComparison.Ordinal);
@@ -242,13 +388,7 @@ public sealed partial class RepositoryControlsTests
         // so no seed can contact the identity provider or any other host, with or without a path. Encoded parameter
         // values, such as the non-local returnUrl fixture, are not URLs and are not matched here.
         string[] planLines = [.. plan.Split('\n').Select(line => line.Trim())];
-        string[] seedUrls = [.. planLines
-            .Where(line => !line.StartsWith('#'))
-            .Select(line => line.StartsWith("url:", StringComparison.Ordinal) ? line[4..].Trim()
-                : line.StartsWith("- url:", StringComparison.Ordinal) ? line[6..].Trim()
-                : line.StartsWith("- http", StringComparison.Ordinal) ? line[2..].Trim()
-                : null)
-            .OfType<string>()];
+        string[] seedUrls = ReadPlanSeedUrls(plan);
         Assert.NotEmpty(seedUrls);
         Assert.All(seedUrls, url => Assert.StartsWith("http://localhost:8080/", url, StringComparison.Ordinal));
         Assert.DoesNotContain(
@@ -259,6 +399,46 @@ public sealed partial class RepositoryControlsTests
         string[] methods = [.. planLines.Where(line => line.StartsWith("method:", StringComparison.Ordinal))];
         Assert.NotEmpty(methods);
         Assert.All(methods, method => Assert.Equal("method: GET", method));
+    }
+
+    private static string[] ReadPlanExclusions(string plan)
+    {
+        int excludeStart = plan.IndexOf("      excludePaths:\n", StringComparison.Ordinal);
+        int excludeEnd = plan.IndexOf("\n  parameters:", excludeStart, StringComparison.Ordinal);
+        Assert.True(excludeStart >= 0 && excludeEnd > excludeStart, "The plan's excludePaths block was not found.");
+        return [.. plan[excludeStart..excludeEnd]
+            .Split('\n')
+            .Select(line => line.Trim())
+            .Where(line => line.StartsWith("- \"", StringComparison.Ordinal))
+            .Select(line => line[3..^1])
+            .Order(StringComparer.Ordinal)];
+    }
+
+    private static string[] ReadPlanSeedUrls(string plan)
+    {
+        return [.. plan.Split('\n')
+            .Select(line => line.Trim())
+            .Where(line => !line.StartsWith('#'))
+            .Select(line => line.StartsWith("url:", StringComparison.Ordinal) ? line[4..].Trim()
+                : line.StartsWith("- url:", StringComparison.Ordinal) ? line[6..].Trim()
+                : line.StartsWith("- http", StringComparison.Ordinal) ? line[2..].Trim()
+                : null)
+            .OfType<string>()];
+    }
+
+    private static string ReadStep(string workflow, string stepName)
+    {
+        string nameLine = $"      - name: {stepName}\n";
+        int start = workflow.IndexOf(nameLine, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Workflow step '{stepName}' was not found.");
+        int end = workflow.IndexOf("\n      - name:", start + nameLine.Length, StringComparison.Ordinal);
+        int nextComment = workflow.IndexOf("\n      # ", start + nameLine.Length, StringComparison.Ordinal);
+        if (nextComment >= 0 && (end < 0 || nextComment < end))
+        {
+            end = nextComment;
+        }
+
+        return end < 0 ? workflow[start..] : workflow[start..end];
     }
 
     private static string ReadTimeoutMinutes(string workflow, string nameLine)
