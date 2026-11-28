@@ -20,6 +20,11 @@ disposable database, and reset endpoint are registered only when both conditions
 Setting the switch in `Staging`, `Production`, or another environment does not register the service or endpoint. The
 application also writes a prominent startup warning whenever the control is active.
 
+CI also uses this control, and only this control, to give its report-only OWASP ZAP scan of the disposable
+Development host a signed-in session. See
+[Dynamic Application Security Testing](../dynamic-application-security-testing.md) for how that session is created,
+verified, masked, and removed.
+
 ## Configure it locally
 
 The checked-in setting is suitable for a local walkthrough. Override it with .NET user secrets when you want to turn

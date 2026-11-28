@@ -1,0 +1,161 @@
+# OWASP ZAP Automation Framework plan for the signed-in Development ReferenceApplication host (#194, rollout stage 2).
+#
+# Authenticated, bounded discovery and passive analysis, with no active scan and no alert gate. The plan only produces
+# reports. The CI summary step (scripts/Write-ZapDastSummary.ps1) enforces the scope guard and the passive-scan canary;
+# alerts are report-only until the later rollout stages. See docs/dynamic-application-security-testing.md.
+#
+# Boundary: the only authorized target is the disposable Development Compose host that the CI container-smoke-test job
+# starts from docker-compose.yml in the same run, with the Development demo identity enabled and fresh Compose volumes.
+# That host publishes on 127.0.0.1:8080 only. Never point this plan at a shared, public, or real deployment.
+#
+# Session: the workflow signs in through the existing Development demo identity before ZAP starts (one POST to
+# /Account/DemoSignIn with the administrator role and without the consequential-execution capability), verifies the
+# session with curl, and hands ZAP only the resulting cookie, through ZAP's ZAP_AUTH_HEADER, ZAP_AUTH_HEADER_VALUE, and
+# ZAP_AUTH_HEADER_SITE environment variables. No credential, cookie, or token is stored in this plan. ZAP itself never
+# signs in, never signs out, and sends GET requests only.
+#
+# Fail-closed authentication: the first requestor request must answer 200 on /governance-explorer, which redirects an
+# anonymous request to /Account/Login. A different status is a plan warning, and failOnWarning stops the plan before
+# the spider runs, so a failed or expired session can never be scanned as anonymous.
+env:
+  contexts:
+    - name: reference-development-loopback
+      # The spider requests context URLs directly and follows redirects for that first request, before excludePaths
+      # apply. Seed only with pages that answer 200 for the signed-in session without redirecting; everything else the
+      # spider finds is checked against includePaths and excludePaths before it is requested.
+      urls:
+        - http://localhost:8080/
+        - http://localhost:8080/governance-explorer
+      # Patterns are anchored at both ends so no other origin can match, even a URL that embeds this one.
+      includePaths:
+        - "^http://localhost:8080/.*$"
+      excludePaths:
+        # External sign-in: the challenge redirects to an identity provider, and the callback and sign-out routes
+        # receive its responses. None of them is ever requested.
+        - "^http://localhost:8080/External/.*$"
+        - "^http://localhost:8080/signin-.*$"
+        - "^http://localhost:8080/signout-.*$"
+        - "^http://localhost:8080/Saml2.*$"
+        # Sign-out would end the scan's session. It is POST-only, and it is excluded so nothing can drive it.
+        - "^http://localhost:8080/Account/Logout.*$"
+        # Demo sign-in issues the session. The workflow performs it once before ZAP starts; ZAP never repeats it.
+        - "^http://localhost:8080/Account/Demo.*$"
+        # Server-sent event streams hold the connection open until the client leaves: governance-evidence
+        # notifications here, and the load demonstration's stream below.
+        - "^http://localhost:8080/api/v[^/]+/governance-evidence/notifications.*$"
+        # Consequential and state-changing API operations: governed operations, acknowledgments, and capability-token
+        # issuance. The read-only description at /api/v1/governed-operations stays in scope.
+        - "^http://localhost:8080/api/v[^/]+/governed-operations/.+$"
+        - "^http://localhost:8080/api/v[^/]+/acknowledgments.*$"
+        - "^http://localhost:8080/api/v[^/]+/capability-tokens.*$"
+        # Development-only demonstration controls that change or reset state: the demonstration database reset, the
+        # load demonstration (start, cancel, and its event stream), and the policy simulator, which is POST-only.
+        - "^http://localhost:8080/governance-explorer/reset-database.*$"
+        - "^http://localhost:8080/api/v[^/]+/governance-load-demonstration.*$"
+        - "^http://localhost:8080/api/v[^/]+/policy-simulator.*$"
+        # Failure scenarios and decision replay: the read-only lists (/api/v1/failure-scenarios and
+        # /api/v1/decision-replay/decisions) stay in scope. Everything below them is excluded: arming or running a
+        # scenario, clearing a delivery fault, replaying a decision, and the per-item reads that sit beside them.
+        - "^http://localhost:8080/api/v[^/]+/failure-scenarios/.+$"
+        - "^http://localhost:8080/api/v[^/]+/decision-replay/decisions/.+$"
+  parameters:
+    failOnError: true
+    # Any warning stops the plan. This is what makes the authentication check below fail closed: the requestor reports
+    # an unexpected response code as a warning.
+    failOnWarning: true
+    progressToStdout: true
+
+jobs:
+  - type: passiveScan-config
+    parameters:
+      scanOnlyInScope: true
+      # 0 = unlimited, so the report and any future alert gate see every instance.
+      maxAlertsPerRule: 0
+
+  - type: requestor
+    requests:
+      # Authentication check, before any crawling. The signed-in session answers 200; an anonymous or expired session
+      # answers 302 to /Account/Login, which is a warning and stops the plan.
+      - url: http://localhost:8080/governance-explorer
+        name: authenticated-session-check
+        method: GET
+        responseCode: 200
+      # Passive-scan canary, on an authenticated page. Rule 10024 (Information Disclosure - Sensitive Information in
+      # URL) always flags this synthetic parameter. scripts/Write-ZapDastSummary.ps1 fails the job if that alert is
+      # missing, so a passive scanner that silently did nothing cannot be mistaken for a clean result. The explorer
+      # ignores the parameter.
+      - url: http://localhost:8080/governance-explorer?password=zap-passive-canary
+        method: GET
+        responseCode: 200
+      # Read-only, administrator-only Development views that are not linked as pages.
+      - url: http://localhost:8080/api/v1/pipeline-inspector/snapshot
+        method: GET
+      - url: http://localhost:8080/api/v1/decision-replay/decisions
+        method: GET
+      - url: http://localhost:8080/api/v1/failure-scenarios
+        method: GET
+      # Authenticated evidence lookup for a correlation identifier that does not exist, which answers 404.
+      - url: http://localhost:8080/api/v1/governance-evidence/zap-unknown-correlation
+        method: GET
+      # Health probes and public, read-only API behavior, as seen by a signed-in client.
+      - url: http://localhost:8080/health
+        method: GET
+      - url: http://localhost:8080/health/ready
+        method: GET
+      - url: http://localhost:8080/api/v1/application-information
+        method: GET
+      - url: http://localhost:8080/api/v0.9/application-information
+        method: GET
+      - url: http://localhost:8080/api/v1/governed-operations
+        method: GET
+      # Account pages while signed in, and error handling: the access-denied page, which answers 403, an unknown
+      # route, a direct request for the error page, and a non-local return URL, which the login page rejects with 400
+      # instead of redirecting. The return URL is a parameter value only; nothing requests it.
+      - url: http://localhost:8080/Account/Login
+        method: GET
+      - url: http://localhost:8080/Account/AccessDenied
+        method: GET
+      - url: http://localhost:8080/zap-not-found
+        method: GET
+      - url: http://localhost:8080/Home/Error/500
+        method: GET
+      - url: http://localhost:8080/Account/Login?returnUrl=https%3A%2F%2Fexample.invalid%2F
+        method: GET
+
+  - type: spider
+    parameters:
+      context: reference-development-loopback
+      url: http://localhost:8080/governance-explorer
+      maxDuration: 3           # minutes
+      maxDepth: 5
+      maxChildren: 20
+      threadCount: 2
+      postForm: false          # Discovery only: forms are parsed but never submitted.
+      parseRobotsTxt: true
+      parseSitemapXml: true
+
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 3           # minutes
+
+  # Every URL in the session, in or out of scope, as a plain list. The CI scope guard uses it to prove that only the
+  # loopback origin was requested.
+  - type: export
+    parameters:
+      type: url
+      source: all
+      fileName: /zap/wrk/reference-development-authenticated-urls.txt
+
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: reference-development-authenticated-report.json
+      reportTitle: ReferenceApplication - Development host, authenticated demo identity - ZAP baseline (report-only)
+
+  - type: report
+    parameters:
+      template: traditional-html
+      reportDir: /zap/wrk
+      reportFile: reference-development-authenticated-report.html
+      reportTitle: ReferenceApplication - Development host, authenticated demo identity - ZAP baseline (report-only)

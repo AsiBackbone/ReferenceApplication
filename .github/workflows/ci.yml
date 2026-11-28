@@ -129,8 +129,8 @@ jobs:
   container-smoke-test:
     name: Container smoke test
     runs-on: ubuntu-24.04
-    # Includes the bounded OWASP ZAP scan of the Production-shaped host (12 minutes at most).
-    timeout-minutes: 35
+    # Includes the bounded OWASP ZAP scans of the Development and Production-shaped hosts (12 minutes at most each).
+    timeout-minutes: 50
 
     permissions:
       contents: read
@@ -174,6 +174,172 @@ jobs:
           # The startup posture line reports the host's own registrations; in Development the demo identity is one.
           docker compose logs --no-color referenceapplication.web \
             | grep --fixed-strings 'Security posture: Development-only components are registered: demo identity'
+
+      # OWASP ZAP scan of the signed-in Development host (#194, rollout stage 2: report-only). The session comes from
+      # the existing Development demo identity: one sign-in POST here, never from ZAP, with the administrator role and
+      # without the consequential-execution capability. The cookie exists only on this disposable host, is masked, is
+      # kept in $RUNNER_TEMP/development-session (removed below on every outcome), and is never committed or uploaded.
+      - name: Sign in with the Development demo identity
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/development-session"
+          mkdir -p "$session"
+          chmod 0700 "$session"
+          umask 077
+
+          # The sign-in form carries an antiforgery token bound to the antiforgery cookie in the jar.
+          login="$(curl --fail --silent --show-error --cookie-jar "$session/antiforgery.txt" http://localhost:8080/Account/Login)"
+          token="$(grep --only-matching 'name="__RequestVerificationToken"[^>]*value="[^"]*"' <<< "$login" \
+            | sed 's/.*value="//; s/"$//' | head -n 1 || true)"
+          if [ -z "$token" ]; then
+            echo "::error title=OWASP ZAP::The Development sign-in page offered no demo identity form."
+            exit 1
+          fi
+          echo "::add-mask::$token"
+
+          read -r status location < <(curl --silent --show-error --output /dev/null \
+            --cookie "$session/antiforgery.txt" --dump-header "$session/sign-in-headers.txt" \
+            --write-out '%{http_code} %{redirect_url}\n' \
+            --data-urlencode "__RequestVerificationToken=$token" \
+            --data-urlencode 'administrator=true' \
+            --data-urlencode 'returnUrl=/governance-explorer' \
+            http://localhost:8080/Account/DemoSignIn)
+          if [ "$status:$location" != '302:http://localhost:8080/governance-explorer' ]; then
+            echo "::error title=OWASP ZAP::Demo sign-in answered $status ${location:-<no redirect>}, not a local redirect to the explorer."
+            exit 1
+          fi
+
+          # Keep only the authentication cookie (or its chunks) as a Cookie header value, and mask every value.
+          cookie=''
+          while IFS= read -r pair; do
+            echo "::add-mask::${pair#*=}"
+            cookie="${cookie:+$cookie; }$pair"
+          done < <(tr -d '\r' < "$session/sign-in-headers.txt" \
+            | sed -n 's/^[Ss]et-[Cc]ookie: *\([^=;]*ReferenceApplication\.Web\.Authentication[^=;]*=[^;]*\).*/\1/p')
+          rm -f "$session/sign-in-headers.txt" "$session/antiforgery.txt"
+          if [ -z "$cookie" ]; then
+            echo "::error title=OWASP ZAP::Demo sign-in issued no authentication cookie."
+            exit 1
+          fi
+          printf '%s' "$cookie" > "$session/cookie-header"
+
+          # Prove authentication on one harmless authenticated route before any crawling: the session sees the explorer
+          # as the demo actor with the administrator role, and the same request without it is challenged locally.
+          read -r status location < <(curl --silent --show-error --output "$session/explorer.html" \
+            --header "Cookie: $cookie" --write-out '%{http_code} %{redirect_url}\n' \
+            http://localhost:8080/governance-explorer)
+          if [ "$status" != '200' ] ||
+            ! grep --quiet --fixed-strings 'Signed in as <strong>Governance demo actor</strong>' "$session/explorer.html" ||
+            ! grep --quiet --fixed-strings 'data-can-view-evidence="true"' "$session/explorer.html"; then
+            echo "::error title=OWASP ZAP::The demo session was not verified on /governance-explorer ($status ${location:-<no redirect>})."
+            exit 1
+          fi
+          rm -f "$session/explorer.html"
+
+          read -r status location < <(curl --silent --output /dev/null \
+            --write-out '%{http_code} %{redirect_url}\n' http://localhost:8080/governance-explorer)
+          case "$status:${location:-}" in
+            302:http://localhost:8080/Account/Login\?*) ;;
+            *) echo "::error title=OWASP ZAP::An anonymous request for /governance-explorer was not challenged locally: $status ${location:-}"; exit 1 ;;
+          esac
+          echo 'Development demo session verified on /governance-explorer; the anonymous request was challenged.'
+
+      - name: Run OWASP ZAP DAST scan (Development, authenticated)
+        id: zap-development
+        timeout-minutes: 13
+        run: |
+          set -uo pipefail
+          report_dir="$GITHUB_WORKSPACE/artifacts/dast/development-authenticated"
+          mkdir -p "$report_dir"
+          # The ZAP image runs as an unprivileged user that differs from the runner user.
+          chmod 0777 "$report_dir"
+
+          # ZAP adds the session as a Cookie header to requests for localhost only (ZAP_AUTH_HEADER_SITE). The value
+          # is passed through the environment by name, so it never appears on a command line. -silent stops ZAP from
+          # making unsolicited requests such as update and add-on checks. ZAP's own proxy listens on 127.0.0.1:8090
+          # because the application already holds port 8080 on the host network.
+          ZAP_AUTH_HEADER_VALUE="$(cat "$RUNNER_TEMP/development-session/cookie-header")"
+          export ZAP_AUTH_HEADER_VALUE
+          started_epoch="$(date +%s)"
+          exit_code=0
+          timeout --kill-after=30s 12m docker run \
+            --name reference-zap-development \
+            --rm \
+            --network host \
+            --env ZAP_AUTH_HEADER=Cookie \
+            --env ZAP_AUTH_HEADER_SITE=localhost \
+            --env ZAP_AUTH_HEADER_VALUE \
+            --volume "$GITHUB_WORKSPACE/.zap:/zap/plans:ro" \
+            --volume "$report_dir:/zap/wrk:rw" \
+            "$ZAP_IMAGE" \
+            zap.sh -cmd -silent -host 127.0.0.1 -port 8090 \
+              -autorun /zap/plans/reference-development-authenticated.yaml \
+            || exit_code=$?
+          elapsed_seconds=$(( $(date +%s) - started_epoch ))
+          echo "ZAP exited with code $exit_code after $elapsed_seconds seconds."
+          echo "elapsed_seconds=$elapsed_seconds" >> "$GITHUB_OUTPUT"
+
+          # The reports must never carry the session. If one does, delete every report so nothing is uploaded.
+          while IFS= read -r value; do
+            if [ -n "$value" ] && grep --recursive --quiet --fixed-strings -- "$value" "$report_dir"; then
+              find "$report_dir" -mindepth 1 -delete
+              echo "::error title=OWASP ZAP::A report contained the session cookie; the reports were deleted."
+              exit 1
+            fi
+          done < <(tr ';' '\n' <<< "$ZAP_AUTH_HEADER_VALUE" | sed 's/^ *[^=]*=//')
+
+          # The plan sets failOnWarning, so exit code 2 means a warning stopped it, such as a failed authentication check.
+          case "$exit_code" in
+            0) ;;
+            2) echo "::error title=OWASP ZAP::The automation plan stopped on a warning, such as a failed authentication check; review the job log."; exit 1 ;;
+            124|137) echo "::error title=OWASP ZAP::The scan exceeded its 12 minute bound."; exit 1 ;;
+            *) echo "::error title=OWASP ZAP::The automation plan failed with exit code $exit_code."; exit 1 ;;
+          esac
+
+      # Report-only: the scope guard and the passive-scan canary fail the job; alerts do not, until the later rollout
+      # stages add reviewed suppressions and the alert gate.
+      - name: Summarize OWASP ZAP DAST results (Development, authenticated)
+        if: always() && steps.zap-development.outcome != 'skipped'
+        shell: pwsh
+        env:
+          ZAP_ELAPSED_SECONDS: ${{ steps.zap-development.outputs.elapsed_seconds }}
+        run: |
+          $reportDir = './artifacts/dast/development-authenticated'
+          $summaryFile = Join-Path $reportDir 'summary.md'
+          try {
+              ./scripts/Write-ZapDastSummary.ps1 `
+                -ReportPath (Join-Path $reportDir 'reference-development-authenticated-report.json') `
+                -UrlListPath (Join-Path $reportDir 'reference-development-authenticated-urls.txt') `
+                -AllowedOrigin 'http://localhost:8080' `
+                -CanaryUrl 'http://localhost:8080/governance-explorer?password=zap-passive-canary' `
+                -SummaryPath $summaryFile
+          }
+          finally {
+              Add-Content -LiteralPath $summaryFile -Encoding utf8 -Value @(
+                  '- Environment: Development (docker-compose.yml, demo identity enabled, fresh Compose volumes)'
+                  '- Authentication state: authenticated as the Development demo identity (administrator role, no consequential-execution capability), verified on /governance-explorer before crawling'
+                  "- Revision: $env:GITHUB_SHA"
+                  "- Scanner image: $env:ZAP_IMAGE"
+                  "- Scan duration: $(if ($env:ZAP_ELAPSED_SECONDS) { $env:ZAP_ELAPSED_SECONDS } else { 'unknown' }) seconds (bound: 12 minutes)"
+              )
+              Get-Content -LiteralPath $summaryFile -Raw | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+
+      - name: Upload OWASP ZAP DAST reports (Development, authenticated)
+        if: always() && steps.zap-development.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dast-reference-development-authenticated
+          path: ./artifacts/dast/development-authenticated
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Remove OWASP ZAP container and Development session
+        if: always()
+        run: |
+          docker rm --force reference-zap-development >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/development-session"
 
       - name: Show container logs
         if: failure()

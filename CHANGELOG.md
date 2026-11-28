@@ -17,6 +17,15 @@ which the `ncat-v<version>` tags record.
   OpenID Connect challenge, and with external sign-in, streaming, consequential, and Development-only routes excluded.
   A scope guard and passive-scan canary fail the job; alerts are published as a short-lived artifact and job summary.
   See [Dynamic Application Security Testing](docs/dynamic-application-security-testing.md) (#194).
+* A report-only OWASP ZAP scan of the signed-in, disposable Development CI host (rollout stage 2). Before the
+  Production-shaped phase, the `Container smoke test` job signs in once through the existing Development demo identity
+  (administrator role, no consequential-execution capability), masks the session, and proves it on
+  `/governance-explorer` while the anonymous request is challenged. ZAP receives the cookie only through its
+  environment, repeats the authentication check before crawling and stops on any warning, so a failed session never
+  scans as anonymous. The bounded, GET-only spider and passive analysis stay on loopback with sign-in, sign-out,
+  streaming, consequential, and state-resetting routes excluded. A scope guard, a passive-scan canary on an
+  authenticated page, and a session-leak check fail the job; alerts are published as a short-lived artifact and job
+  summary, and the session and Development volumes are removed on every outcome (#194).
 
 ## 1.0.4 - 2026-11-28
 
