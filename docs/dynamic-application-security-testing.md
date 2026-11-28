@@ -7,16 +7,23 @@ pilot ([NetCoreApplicationTemplate#767](https://github.com/AsiBackbone/NetCoreAp
 same pinned scanner, the same loopback-only boundary, the same post-scan scope guard and passive-scan canary, and the
 same staged rollout.
 
-The scans are **report-only**. Rollout stages 1 to 4 are done; the alert gate is stage 5 (see [Rollout](#rollout)). Two
-disposable hosts are scanned in the `Container smoke test` job:
+The scans **enforce an alert gate** (rollout stage 5; see [Rollout](#rollout)). Two disposable hosts are scanned in the
+`Container smoke test` job:
 
 | Phase | Host | Authentication | Plan |
 |:---|:---|:---|:---|
 | 1 | Development (`docker-compose.yml`, demo identity enabled) | Signed in as the Development demo identity | `.zap/reference-development-authenticated.yaml` |
 | 2 | Production-shaped (`docker-compose.yml` and `docker-compose.production.yml`, throwaway secrets) | Unauthenticated | `.zap/reference-production-unauthenticated.yaml` |
 
-Alerts of any risk are published for triage and never fail CI yet. The scope guard and the canary do fail CI, and so
-does a Development session that cannot be proven before crawling.
+Each of these fails CI:
+
+* a Medium or High alert with an instance that the reviewed [baseline dispositions](#baseline-dispositions) for that
+  scan do not cover;
+* the scope guard;
+* the passive-scan canary; and
+* a Development session that cannot be proven before crawling.
+
+Low and Informational alerts are published for triage but never fail CI. See [Alert gate](#alert-gate).
 
 ReferenceApplication remains a non-production integration example. These scans are additional runtime evidence about
 disposable CI hosts. They are not a security certification of the example or of any deployment built from it.
@@ -176,7 +183,7 @@ The plans use the ZAP Automation Framework and run the same jobs:
 | `report` | Writes `<plan>-report.json` and `.html` | - |
 
 There is no active scan. A strictly time-bounded active scan may be introduced only after the targets and exclusions
-are proven by the report-only runs.
+are proven by the passive runs.
 
 Each container run is bounded by `timeout 12m`, each scan step has a 13-minute `timeout-minutes` backstop, the
 Development sign-in step has a 2-minute bound, and the job has a 50-minute bound. For the Production-shaped plan, ZAP
@@ -280,7 +287,8 @@ pwsh ./scripts/Write-ZapDastSummary.ps1 \
   -ReportPath ./artifacts/dast/development-authenticated/reference-development-authenticated-report.json \
   -UrlListPath ./artifacts/dast/development-authenticated/reference-development-authenticated-urls.txt \
   -CanaryUrl 'http://localhost:8080/governance-explorer?password=zap-passive-canary' \
-  -SuppressionsPath ./.zap/alert-suppressions.json -Environment development-authenticated
+  -SuppressionsPath ./.zap/alert-suppressions.json -Environment development-authenticated \
+  -FailOnRisk Medium
 
 docker compose down --volumes
 rm -rf "$RUNNER_TEMP/development-session"
@@ -307,7 +315,8 @@ pwsh ./scripts/Write-ZapDastSummary.ps1 \
   -ReportPath ./artifacts/dast/production-unauthenticated/reference-production-unauthenticated-report.json \
   -UrlListPath ./artifacts/dast/production-unauthenticated/reference-production-unauthenticated-urls.txt \
   -CanaryUrl 'http://localhost:8080/Account/Login?password=zap-passive-canary' \
-  -SuppressionsPath ./.zap/alert-suppressions.json -Environment production-unauthenticated
+  -SuppressionsPath ./.zap/alert-suppressions.json -Environment production-unauthenticated \
+  -FailOnRisk Medium
 
 "${compose[@]}" down --volumes
 rm -rf "$RUNNER_TEMP/production-secrets"
@@ -341,6 +350,27 @@ Triage Development findings with the host in mind: some behavior, such as the de
 features, exists only in Development and never ships in the Production-shaped host.
 
 The passive-scan canary is an intentional fixture, not a finding. It is never triaged and can never be suppressed.
+
+### Alert gate
+
+Both summary steps run `Write-ZapDastSummary.ps1` with `-FailOnRisk 'Medium'`. The step fails when any Medium or High
+alert has an instance that no in-force disposition for that scan covers. The job summary marks the gate as failed and
+lists each failing alert, and the reports are still uploaded for triage.
+
+The gate catches new alerts, not only those that differ from a previous run: there is no stored baseline other than
+`.zap/alert-suppressions.json`. When it fails:
+
+1. Download the artifact and triage each failing alert with the table above.
+2. Fix a defect in the application, with a test.
+3. For acceptable platform behavior or a scanner limitation, add a narrow disposition and have a maintainer review
+   it. See [Adding or changing a disposition](#adding-or-changing-a-disposition).
+
+Never widen an exclusion or lower the threshold to make the gate pass. A disposition past its review-by date stops
+suppressing anything, so an expired Medium or High disposition fails the gate until it is renewed or removed.
+
+A gate failure in the Development phase stops the job before the Production-shaped phase, as any failed Development
+step does. A gate failure in the Production-shaped phase skips the posture assertions that follow. The cleanup steps
+run in both cases.
 
 ### Baseline dispositions
 
@@ -418,7 +448,7 @@ updated evidence, or remove the entry. Re-review an entry whenever the page, coo
 
 ## Controlled regression
 
-Rollout stage 4 proved that the scans detect a new insecure response and that the planned alert gate would fail on it.
+Rollout stage 4 proved that the scans detect a new insecure response and that the alert gate fails on it.
 The evidence comes from CI runs on throwaway branches cut from the stage 3 branch. The branches were deleted afterwards
 and never opened as pull requests, and nothing from them was merged.
 
@@ -483,12 +513,16 @@ under [Local reproduction](#local-reproduction), run the summary with `-FailOnRi
    job instead of scanning as anonymous.
 3. **Human review and narrow baseline dispositions (done).** `.zap/alert-suppressions.json` holds the rule-, URL-,
    and environment-scoped dispositions described under [Baseline dispositions](#baseline-dispositions). Both scans
-   apply them and report suppressed and unsuppressed instances separately. They remain report-only.
+   apply them and report suppressed and unsuppressed instances separately.
 4. **Controlled regression (done).** A test-only insecure response on a throwaway branch proved that the scan reports
    new Medium alerts as unsuppressed and that the stage 5 gate fails on exactly those alerts. The insecure response was
    removed and the regression is kept as a self-test fixture. See [Controlled regression](#controlled-regression).
-5. **Enforcement (next)** for new unsuppressed Medium and High alerts only: both summary steps pass
-   `-FailOnRisk Medium`.
+5. **Enforcement (done).** Both summary steps pass `-FailOnRisk 'Medium'`, so any Medium or High alert with an
+   instance that no disposition covers fails CI. Low and Informational alerts stay report-only. See
+   [Alert gate](#alert-gate).
+
+All five stages are done. A bounded active scan would be a separate, reviewed change. Issue #194 states that DAST is
+not a security certification, and the limits below still apply.
 
 ## Limits of the assurance
 

@@ -44,6 +44,11 @@ which the `ncat-v<version>` tags record.
 
 ### Changed
 
+* Both OWASP ZAP scans now enforce the alert gate (rollout stage 5). Each CI summary step runs the summary script with
+  `-FailOnRisk 'Medium'`. The `Container smoke test` job fails on any Medium or High alert with an instance that the
+  reviewed baseline dispositions for that scan do not cover. Low and Informational alerts are still only reported. The
+  documentation describes the gate and what to do when it fails, and the plans no longer call the reports
+  report-only (#194).
 * Reworded a code comment in the Governance Explorer script that the ZAP Suspicious Comments rule (10027) flagged as a
   false positive (#194).
 

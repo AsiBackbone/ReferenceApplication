@@ -231,8 +231,9 @@ public sealed partial class RepositoryControlsTests
 
     /// <summary>
     /// Verifies that the OWASP ZAP scan of the signed-in Development host (#194, rollout stage 2) is fail-closed,
-    /// bounded, loopback-only, and report-only: the workflow signs in once through the Development demo identity with
-    /// the administrator role and without the consequential-execution capability, proves the session on the explorer
+    /// bounded, loopback-only, and gated on unsuppressed Medium and High alerts: the workflow signs in once through the
+    /// Development demo identity with the administrator role and without the consequential-execution capability, proves
+    /// the session on the explorer
     /// and the anonymous challenge before ZAP starts, hands ZAP the masked cookie only through the environment, fails on
     /// any plan warning (so a failed authentication check never scans as anonymous), never uploads a report carrying the
     /// session, and removes the session and the Development host's volumes before the Production-shaped phase.
@@ -307,12 +308,13 @@ public sealed partial class RepositoryControlsTests
         Assert.Contains("while IFS= read -r value || [ -n \"$value\" ]; do", leakCheckStep, StringComparison.Ordinal);
         Assert.DoesNotContain("A report contained the session cookie", scanStep, StringComparison.Ordinal);
 
-        // Report-only results on every outcome, kept briefly, and unconditional removal of the scanner and the session.
+        // Results on every outcome, gated on unsuppressed Medium and High alerts, kept briefly, and unconditional removal
+        // of the scanner and the session.
         Assert.Contains("if: always() && steps.zap-development.outcome != 'skipped'", workflow, StringComparison.Ordinal);
         string summaryStep = ReadStep(workflow, "Summarize OWASP ZAP DAST results (Development, authenticated)");
         Assert.Contains("-AllowedOrigin 'http://localhost:8080'", summaryStep, StringComparison.Ordinal);
         Assert.Contains("-CanaryUrl 'http://localhost:8080/governance-explorer?password=zap-passive-canary'", summaryStep, StringComparison.Ordinal);
-        Assert.DoesNotContain("-FailOnRisk", summaryStep, StringComparison.Ordinal);
+        Assert.Contains("-FailOnRisk 'Medium'", summaryStep, StringComparison.Ordinal);
         string uploadStep = ReadStep(workflow, "Upload OWASP ZAP DAST reports (Development, authenticated)");
         Assert.Contains("name: dast-reference-development-authenticated", uploadStep, StringComparison.Ordinal);
         Assert.Contains("if: always() && steps.zap-development-leak-check.outcome == 'success'", uploadStep, StringComparison.Ordinal);
@@ -406,7 +408,8 @@ public sealed partial class RepositoryControlsTests
     /// Verifies that the OWASP ZAP baseline dispositions (#194, rollout stage 3) stay narrow and reviewable: every entry
     /// names one rule, one scan environment and one anchored URL on the loopback origin, carries a disposition, a
     /// justification, a code owner, a review-by date and a review condition, and no entry can match either passive-scan
-    /// canary URL. Both CI scans apply the file for their own environment and stay report-only.
+    /// canary URL. Both CI scans apply the file for their own environment and fail on any unsuppressed Medium or High
+    /// alert (rollout stage 5).
     /// </summary>
     [Fact]
     public void ZapBaselineDispositions_AreRuleAndUrlScopedJustifiedOwnedAndNeverSuppressTheCanary()
@@ -470,7 +473,7 @@ public sealed partial class RepositoryControlsTests
             Assert.All(canaryUrls, canary => Assert.False(regex.IsMatch(canary), $"Rule {pluginId} {pattern} matches the passive-scan canary {canary}."));
         }
 
-        // Both scans apply the file for their own environment, and neither fails on alerts yet (stages 4 and 5).
+        // Both scans apply the file for their own environment and gate on unsuppressed Medium and High alerts (stage 5).
         string workflow = RepositoryFiles.ReadAllText(_ciWorkflowPath);
         foreach ((string step, string environment) in new[]
         {
@@ -481,7 +484,8 @@ public sealed partial class RepositoryControlsTests
             string summaryStep = ReadStep(workflow, step);
             Assert.Contains("-SuppressionsPath './.zap/alert-suppressions.json'", summaryStep, StringComparison.Ordinal);
             Assert.Contains($"-Environment '{environment}'", summaryStep, StringComparison.Ordinal);
-            Assert.DoesNotContain("-FailOnRisk", summaryStep, StringComparison.Ordinal);
+            Assert.Contains("-FailOnRisk 'Medium'", summaryStep, StringComparison.Ordinal);
+            Assert.DoesNotContain("-FailOnRisk 'Low'", summaryStep, StringComparison.Ordinal);
         }
     }
 
