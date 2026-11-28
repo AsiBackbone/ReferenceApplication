@@ -246,14 +246,15 @@ public sealed partial class RepositoryControlsTests
         int serve = workflow.IndexOf("name: Serve the Development demonstration database", StringComparison.Ordinal);
         int signIn = workflow.IndexOf("name: Sign in with the Development demo identity", StringComparison.Ordinal);
         int scan = workflow.IndexOf("name: Run OWASP ZAP DAST scan (Development, authenticated)", StringComparison.Ordinal);
+        int leakCheck = workflow.IndexOf("name: Check OWASP ZAP DAST reports for the session (Development, authenticated)", StringComparison.Ordinal);
         int summary = workflow.IndexOf("name: Summarize OWASP ZAP DAST results (Development, authenticated)", StringComparison.Ordinal);
         int upload = workflow.IndexOf("name: Upload OWASP ZAP DAST reports (Development, authenticated)", StringComparison.Ordinal);
         int cleanup = workflow.IndexOf("name: Remove OWASP ZAP container and Development session", StringComparison.Ordinal);
         int teardown = workflow.IndexOf("name: Remove containers and volumes", StringComparison.Ordinal);
         int production = workflow.IndexOf("name: Prepare test-only Production secrets", StringComparison.Ordinal);
         Assert.True(
-            serve >= 0 && serve < signIn && signIn < scan && scan < summary && summary < upload && upload < cleanup &&
-                cleanup < teardown && teardown < production,
+            serve >= 0 && serve < signIn && signIn < scan && scan < leakCheck && leakCheck < summary && summary < upload &&
+                upload < cleanup && cleanup < teardown && teardown < production,
             "The Development DAST scan must run after the demo host is served and the session is verified, and before the Development teardown and the Production-shaped phase.");
 
         // Bounds: the sign-in, and the scan step (12-minute scan plus 30-second kill grace).
@@ -283,7 +284,28 @@ public sealed partial class RepositoryControlsTests
         Assert.Contains("--env ZAP_AUTH_HEADER_VALUE \\\n", scanStep, StringComparison.Ordinal);
         Assert.DoesNotContain("--env ZAP_AUTH_HEADER_VALUE=", workflow, StringComparison.Ordinal);
         Assert.Contains("2) echo \"::error title=OWASP ZAP::The automation plan stopped on a warning", scanStep, StringComparison.Ordinal);
-        Assert.Contains("A report contained the session cookie; the reports were deleted.", scanStep, StringComparison.Ordinal);
+
+        // The session-leak check runs on every scan outcome, including a cancellation after ZAP wrote its reports, in its
+        // own step: it stops the scanner first, fails closed when the session is unavailable, and deletes every report
+        // on a match. Only reports that passed it are uploaded.
+        string leakCheckStep = ReadStep(workflow, "Check OWASP ZAP DAST reports for the session (Development, authenticated)");
+        Assert.Contains("id: zap-development-leak-check", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("if: always() && steps.zap-development.outcome != 'skipped'", leakCheckStep, StringComparison.Ordinal);
+        Assert.True(
+            leakCheckStep.IndexOf("docker rm --force reference-zap-development", StringComparison.Ordinal) is >= 0 and var stop &&
+                stop < leakCheckStep.IndexOf("grep --recursive --quiet --fixed-strings", StringComparison.Ordinal),
+            "The leak check must stop the scanner before searching the reports.");
+        Assert.Contains("echo \"::error title=OWASP ZAP::$1; the reports were deleted.\"", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("fail 'The scanner containers could not be listed for the leak check'", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("fail 'The scanner was still present during the leak check'", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("fail 'The session was unavailable for the leak check'", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("fail 'The session held no cookie value for the leak check'", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("0) fail 'A report contained the session cookie' ;;", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("*) fail 'A report could not be read for the leak check' ;;", leakCheckStep, StringComparison.Ordinal);
+
+        // The cookie file ends without a newline, so the loop must also read the last value.
+        Assert.Contains("while IFS= read -r value || [ -n \"$value\" ]; do", leakCheckStep, StringComparison.Ordinal);
+        Assert.DoesNotContain("A report contained the session cookie", scanStep, StringComparison.Ordinal);
 
         // Report-only results on every outcome, kept briefly, and unconditional removal of the scanner and the session.
         Assert.Contains("if: always() && steps.zap-development.outcome != 'skipped'", workflow, StringComparison.Ordinal);
@@ -293,6 +315,7 @@ public sealed partial class RepositoryControlsTests
         Assert.DoesNotContain("-FailOnRisk", summaryStep, StringComparison.Ordinal);
         string uploadStep = ReadStep(workflow, "Upload OWASP ZAP DAST reports (Development, authenticated)");
         Assert.Contains("name: dast-reference-development-authenticated", uploadStep, StringComparison.Ordinal);
+        Assert.Contains("if: always() && steps.zap-development-leak-check.outcome == 'success'", uploadStep, StringComparison.Ordinal);
         Assert.Contains("retention-days: 7", uploadStep, StringComparison.Ordinal);
         string cleanupStep = ReadStep(workflow, "Remove OWASP ZAP container and Development session");
         Assert.Contains("if: always()", cleanupStep, StringComparison.Ordinal);
@@ -460,6 +483,42 @@ public sealed partial class RepositoryControlsTests
             Assert.Contains($"-Environment '{environment}'", summaryStep, StringComparison.Ordinal);
             Assert.DoesNotContain("-FailOnRisk", summaryStep, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>
+    /// Verifies that the OWASP ZAP controlled regression (#194, rollout stage 4) left nothing behind and stays covered:
+    /// the scanned hosts never switch security headers off through Compose or the workflow, the shipped defaults keep
+    /// them on, and the summary self-test that CI runs keeps the regression's real alerts as a fixture.
+    /// </summary>
+    [Fact]
+    public void ZapControlledRegression_IsRemovedFromTheScannedHostsAndKeptAsASelfTestFixture()
+    {
+        // The test-only insecure response was a SecurityHeaders override on a throwaway branch. No scanned host may carry
+        // one, so the scans observe the headers the application ships with.
+        foreach (string path in new[] { "docker-compose.yml", "docker-compose.production.yml", _ciWorkflowPath })
+        {
+            Assert.DoesNotContain("SecurityHeaders", RepositoryFiles.ReadAllText(path), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Configuration keys bind case-insensitively, so every spelling of the section counts as an override.
+        Assert.DoesNotContain("SecurityHeaders", RepositoryFiles.ReadAllText("src/ReferenceApplication.Web/appsettings.Development.json"), StringComparison.OrdinalIgnoreCase);
+        using (var settings = JsonDocument.Parse(RepositoryFiles.ReadAllText("src/ReferenceApplication.Web/appsettings.json")))
+        {
+            JsonElement headers = settings.RootElement.GetProperty("ReferenceApplication").GetProperty("SecurityHeaders");
+            Assert.True(headers.GetProperty("Enabled").GetBoolean());
+            Assert.True(headers.GetProperty("EnableContentSecurityPolicy").GetBoolean());
+        }
+
+        // The self-test keeps the real regression report and its expected Medium gate result.
+        string summaryScript = RepositoryFiles.ReadAllText("scripts/Write-ZapDastSummary.ps1");
+        Assert.Contains("Controlled regression (#194, rollout stage 4)", summaryScript, StringComparison.Ordinal);
+        Assert.Contains("'Medium 10020 4, Medium 10038 5'", summaryScript, StringComparison.Ordinal);
+        Assert.Contains("./scripts/Write-ZapDastSummary.ps1 -SelfTest", RepositoryFiles.ReadAllText(_ciWorkflowPath), StringComparison.Ordinal);
+
+        // The evidence is documented with its run links.
+        string documentation = RepositoryFiles.ReadAllText("docs/dynamic-application-security-testing.md");
+        Assert.Contains("## Controlled regression", documentation, StringComparison.Ordinal);
+        Assert.Contains("https://github.com/AsiBackbone/ReferenceApplication/actions/runs/46195358284", documentation, StringComparison.Ordinal);
     }
 
     private static void AssertPassiveLoopbackOnlyGetPlan(string plan)

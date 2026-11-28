@@ -280,15 +280,6 @@ jobs:
           echo "ZAP exited with code $exit_code after $elapsed_seconds seconds."
           echo "elapsed_seconds=$elapsed_seconds" >> "$GITHUB_OUTPUT"
 
-          # The reports must never carry the session. If one does, delete every report so nothing is uploaded.
-          while IFS= read -r value; do
-            if [ -n "$value" ] && grep --recursive --quiet --fixed-strings -- "$value" "$report_dir"; then
-              find "$report_dir" -mindepth 1 -delete
-              echo "::error title=OWASP ZAP::A report contained the session cookie; the reports were deleted."
-              exit 1
-            fi
-          done < <(tr ';' '\n' <<< "$ZAP_AUTH_HEADER_VALUE" | sed 's/^ *[^=]*=//')
-
           # The plan sets failOnWarning, so exit code 2 means a warning stopped it, such as a failed authentication check.
           case "$exit_code" in
             0) ;;
@@ -296,6 +287,58 @@ jobs:
             124|137) echo "::error title=OWASP ZAP::The scan exceeded its 12 minute bound."; exit 1 ;;
             *) echo "::error title=OWASP ZAP::The automation plan failed with exit code $exit_code."; exit 1 ;;
           esac
+
+      # The reports must never carry the session. This runs on every outcome of the scan, including a failure, a timeout,
+      # or a cancellation that arrives after ZAP wrote its reports, and the upload below runs only when this check
+      # succeeded. It fails closed: it deletes every report and fails when the scanner is still present, the session is
+      # unavailable or empty, a report cannot be read, or a report contains the session.
+      - name: Check OWASP ZAP DAST reports for the session (Development, authenticated)
+        id: zap-development-leak-check
+        if: always() && steps.zap-development.outcome != 'skipped'
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          report_dir="$GITHUB_WORKSPACE/artifacts/dast/development-authenticated"
+          mkdir -p "$report_dir"
+          fail() {
+            find "$report_dir" -mindepth 1 -delete || true
+            echo "::error title=OWASP ZAP::$1; the reports were deleted."
+            exit 1
+          }
+
+          # Stop the scanner and confirm it is gone, so no report can change after the check.
+          # A failed listing proves nothing, so it fails like a scanner that is still present.
+          docker rm --force reference-zap-development >/dev/null 2>&1 || true
+          scanner="$(docker ps --all --quiet --filter 'name=^reference-zap-development$')" ||
+            fail 'The scanner containers could not be listed for the leak check'
+          if [ -n "$scanner" ]; then
+            fail 'The scanner was still present during the leak check'
+          fi
+
+          cookie_file="$RUNNER_TEMP/development-session/cookie-header"
+          if [ ! -s "$cookie_file" ]; then
+            fail 'The session was unavailable for the leak check'
+          fi
+
+          # grep exits 0 on a match, 1 when nothing matched, and 2 when a file could not be read. An unreadable report
+          # was not checked, so it fails like a match. The cookie file has no trailing newline, so the last value is
+          # read even without one.
+          checked=0
+          while IFS= read -r value || [ -n "$value" ]; do
+            [ -n "$value" ] || continue
+            checked=$((checked + 1))
+            status=0
+            grep --recursive --quiet --fixed-strings -- "$value" "$report_dir" || status=$?
+            case "$status" in
+              0) fail 'A report contained the session cookie' ;;
+              1) ;;
+              *) fail 'A report could not be read for the leak check' ;;
+            esac
+          done < <(tr ';' '\n' < "$cookie_file" | sed 's/^ *[^=]*=//')
+          if [ "$checked" -eq 0 ]; then
+            fail 'The session held no cookie value for the leak check'
+          fi
+          echo 'No report contains the session cookie.'
 
       # Report-only: the scope guard and the passive-scan canary fail the job; alerts do not, until the later rollout
       # stages add the alert gate. The reviewed baseline dispositions in .zap/alert-suppressions.json for this
@@ -329,8 +372,9 @@ jobs:
               Get-Content -LiteralPath $summaryFile -Raw | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           }
 
+      # Only reports that passed the session-leak check are uploaded.
       - name: Upload OWASP ZAP DAST reports (Development, authenticated)
-        if: always() && steps.zap-development.outcome != 'skipped'
+        if: always() && steps.zap-development-leak-check.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dast-reference-development-authenticated
