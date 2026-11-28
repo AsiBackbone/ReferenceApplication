@@ -275,10 +275,6 @@ jobs:
             *) echo "::error title=OWASP ZAP::The automation plan failed with exit code $exit_code."; exit 1 ;;
           esac
 
-          # The scan and the posture assertions share one rate-limit partition (60 requests per fixed 60-second
-          # window). Let the scan's window expire so the assertions are never answered with 429.
-          sleep 60
-
       # Report-only: the scope guard and the passive-scan canary fail the job; alerts do not, until the later rollout
       # stages add reviewed suppressions and the alert gate.
       - name: Summarize OWASP ZAP DAST results (Production-shaped, unauthenticated)
@@ -320,6 +316,12 @@ jobs:
       - name: Remove OWASP ZAP container
         if: always()
         run: docker rm --force reference-zap-production >/dev/null 2>&1 || true
+
+      # The scan and the posture assertions share one rate-limit partition (60 requests per fixed 60-second window).
+      # Let the scan's window expire so the assertions are never answered with 429. Bounded apart from the scan step.
+      - name: Wait for the scan's rate-limit window to expire
+        timeout-minutes: 2
+        run: sleep 60
 
       - name: Verify the Production posture
         run: |

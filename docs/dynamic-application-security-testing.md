@@ -99,8 +99,9 @@ The whole container run is bounded by `timeout 12m`, the step has a 13-minute `t
 has a 35-minute bound. ZAP exit code `2` (plan warnings) is reported as a workflow warning. Any other non-zero exit code,
 including a timeout, fails the job.
 
-The scan and the posture assertions share one rate-limit partition (60 requests in a fixed 60-second window). The scan
-step therefore waits 60 seconds after ZAP exits, so the posture assertions are never answered with `429`. Some scanner
+The scan and the posture assertions share one rate-limit partition (60 requests in a fixed 60-second window). A
+separate step, bounded at 2 minutes, therefore waits 60 seconds before the posture assertions, so they are never
+answered with `429`. The wait is outside the scan step, so it never counts against the scan's bound. Some scanner
 requests may themselves be answered with `429`; that is the host's documented rate limiting, and the reports show it.
 
 The image is the official ZAP stable image, `ghcr.io/zaproxy/zaproxy`, pinned by immutable digest in the `ZAP_IMAGE`

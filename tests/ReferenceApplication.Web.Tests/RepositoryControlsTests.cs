@@ -198,22 +198,36 @@ public sealed partial class RepositoryControlsTests
             "includePaths:\n        - \"^http://localhost:8080/.*$\"\n      excludePaths:\n",
             plan,
             StringComparison.Ordinal);
-        foreach (string exclusion in new[]
-        {
+        // The exclusions are pinned as an exact set, so removing or adding one must update this test and the docs.
+        string[] expectedExclusions =
+        [
             "^http://localhost:8080/External/.*$",
             "^http://localhost:8080/signin-.*$",
             "^http://localhost:8080/signout-.*$",
+            "^http://localhost:8080/Saml2.*$",
             "^http://localhost:8080/Account/Logout.*$",
             "^http://localhost:8080/api/v[^/]+/governance-evidence/notifications.*$",
             "^http://localhost:8080/api/v[^/]+/governed-operations/.+$",
+            "^http://localhost:8080/api/v[^/]+/acknowledgments.*$",
+            "^http://localhost:8080/api/v[^/]+/capability-tokens.*$",
             "^http://localhost:8080/Account/Demo.*$",
             "^http://localhost:8080/governance-explorer/reset-database.*$",
             "^http://localhost:8080/api/v[^/]+/governance-load-demonstration.*$",
             "^http://localhost:8080/api/v[^/]+/failure-scenarios.*$",
-        })
-        {
-            Assert.Contains($"- \"{exclusion}\"", plan, StringComparison.Ordinal);
-        }
+            "^http://localhost:8080/api/v[^/]+/decision-replay.*$",
+            "^http://localhost:8080/api/v[^/]+/policy-simulator.*$",
+            "^http://localhost:8080/api/v[^/]+/pipeline-inspector.*$",
+        ];
+        int excludeStart = plan.IndexOf("      excludePaths:\n", StringComparison.Ordinal);
+        int excludeEnd = plan.IndexOf("\n  parameters:", excludeStart, StringComparison.Ordinal);
+        Assert.True(excludeStart >= 0 && excludeEnd > excludeStart, "The plan's excludePaths block was not found.");
+        string[] actualExclusions = [.. plan[excludeStart..excludeEnd]
+            .Split('\n')
+            .Select(line => line.Trim())
+            .Where(line => line.StartsWith("- \"", StringComparison.Ordinal))
+            .Select(line => line[3..^1])
+            .Order(StringComparer.Ordinal)];
+        Assert.Equal(expectedExclusions.Order(StringComparer.Ordinal), actualExclusions);
 
         Assert.Contains("postForm: false", plan, StringComparison.Ordinal);
         Assert.Contains("scanOnlyInScope: true", plan, StringComparison.Ordinal);
