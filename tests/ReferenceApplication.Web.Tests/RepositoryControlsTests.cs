@@ -296,6 +296,7 @@ public sealed partial class RepositoryControlsTests
                 stop < leakCheckStep.IndexOf("grep --recursive --quiet --fixed-strings", StringComparison.Ordinal),
             "The leak check must stop the scanner before searching the reports.");
         Assert.Contains("echo \"::error title=OWASP ZAP::$1; the reports were deleted.\"", leakCheckStep, StringComparison.Ordinal);
+        Assert.Contains("fail 'The scanner containers could not be listed for the leak check'", leakCheckStep, StringComparison.Ordinal);
         Assert.Contains("fail 'The scanner was still present during the leak check'", leakCheckStep, StringComparison.Ordinal);
         Assert.Contains("fail 'The session was unavailable for the leak check'", leakCheckStep, StringComparison.Ordinal);
         Assert.Contains("fail 'The session held no cookie value for the leak check'", leakCheckStep, StringComparison.Ordinal);

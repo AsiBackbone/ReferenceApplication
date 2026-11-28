@@ -225,7 +225,7 @@ the Development session are masked in the log and never uploaded. The
 including a failure, a timeout, or a cancellation. It force-removes the scanner container, then searches the
 Development reports for every value of the session cookie. It fails closed in each of these cases:
 
-* the scanner container is still present;
+* the scanner container is still present, or the containers cannot be listed;
 * the session is unavailable or holds no value;
 * a report cannot be read; or
 * a report contains a session value.

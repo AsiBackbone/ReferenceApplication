@@ -307,8 +307,11 @@ jobs:
           }
 
           # Stop the scanner and confirm it is gone, so no report can change after the check.
+          # A failed listing proves nothing, so it fails like a scanner that is still present.
           docker rm --force reference-zap-development >/dev/null 2>&1 || true
-          if [ -n "$(docker ps --all --quiet --filter 'name=^reference-zap-development$')" ]; then
+          scanner="$(docker ps --all --quiet --filter 'name=^reference-zap-development$')" ||
+            fail 'The scanner containers could not be listed for the leak check'
+          if [ -n "$scanner" ]; then
             fail 'The scanner was still present during the leak check'
           fi
 
