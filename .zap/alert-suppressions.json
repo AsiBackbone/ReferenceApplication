@@ -1,0 +1,34 @@
+{
+  "suppressions": [
+    {
+      "pluginId": "10112",
+      "environment": "development-authenticated",
+      "urlPattern": "^http://localhost:8080/governance-explorer$",
+      "disposition": "acceptable-platform-behavior",
+      "rationale": "Informational rule 10112 (Session Management Response Identified) reports the ASP.NET Core antiforgery cookie (.AspNetCore.Antiforgery.<id>) that the explorer's demo sign-in, database reset and governance forms need. It is a per-browser CSRF token, not a session identifier, and the authentication cookie is not reported. Seen identically on main runs 46190933894 and 46192101171.",
+      "owner": "@cdcavell",
+      "reviewBy": "2027-05-31",
+      "reviewCondition": "Remove when the alert no longer appears, and re-review if the rule reports any cookie other than the antiforgery cookie on this URL or the explorer stops using antiforgery-protected forms."
+    },
+    {
+      "pluginId": "10112",
+      "environment": "development-authenticated",
+      "urlPattern": "^http://localhost:8080/Account/Login$",
+      "disposition": "acceptable-platform-behavior",
+      "rationale": "Informational rule 10112 reports the same ASP.NET Core antiforgery cookie on the Development sign-in page, which renders the antiforgery-protected demo identity form. The Production-shaped host does not raise this alert. Seen identically on runs 46190933894 and 46192101171.",
+      "owner": "@cdcavell",
+      "reviewBy": "2027-05-31",
+      "reviewCondition": "Remove when the alert no longer appears, and re-review if the rule reports any cookie other than the antiforgery cookie on this URL or the demo identity form changes."
+    },
+    {
+      "pluginId": "10024",
+      "environment": "development-authenticated",
+      "urlPattern": "^http://localhost:8080/governance-explorer\\?.+&password=zap-passive-canary(?:&.*)?$",
+      "disposition": "scanner-limitation",
+      "rationale": "Informational rule 10024 fires on the passive-scan canary's own synthetic value after the spider parses the explorer's script-driven forms on the canary page and requests them as GET URLs that keep the canary query. The explorer GET action takes no parameters, so these URLs change nothing. The pattern requires the literal canary value after another parameter, so the canary URL itself and any other password-like parameter stay unsuppressed. Four stable instances on runs 46190933894 and 46192101171.",
+      "owner": "@cdcavell",
+      "reviewBy": "2027-05-31",
+      "reviewCondition": "Remove when the canary moves to a page without forms, the explorer forms gain an explicit method and action, or the plan stops the spider from processing forms."
+    }
+  ]
+}

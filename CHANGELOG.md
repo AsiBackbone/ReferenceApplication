@@ -26,6 +26,18 @@ which the `ncat-v<version>` tags record.
   streaming, consequential, and state-resetting routes excluded. A scope guard, a passive-scan canary on an
   authenticated page, and a session-leak check fail the job; alerts are published as a short-lived artifact and job
   summary, and the session and Development volumes are removed on every outcome (#194).
+* Reviewed baseline dispositions for both OWASP ZAP scans (rollout stage 3). `.zap/alert-suppressions.json` records
+  each disposition for one rule, one scan environment, and one anchored loopback URL, with a disposition category, a
+  rationale, a code owner, a review-by date, and a review condition. The summary script applies only the entries for
+  its own scan, stops applying an entry after its review-by date, rejects any entry that could match a passive-scan
+  canary URL, and reports suppressed and unsuppressed instances separately. Its self-test and a repository-controls
+  test pin the format. The scans stay report-only. The documentation records the triage of every alert seen so far and
+  how to add or review a disposition (#194).
+
+### Changed
+
+* Reworded a code comment in the Governance Explorer script that the ZAP Suspicious Comments rule (10027) flagged as a
+  false positive (#194).
 
 ## 1.0.4 - 2026-11-28
 

@@ -208,8 +208,9 @@ an Informational alert. Triage records it as an intentional fixture, not a findi
 The job publishes, for each phase:
 
 * A **job summary** with the environment, authentication state, revision, scanner image digest, ZAP version, scan
-  duration, number of requested URLs, scope-guard and canary results, and alert counts by risk with one row per alert
-  type.
+  duration, number of requested URLs, scope-guard and canary results, the baseline dispositions in force for that
+  environment, and alert counts by risk with one row per alert type. Suppressed and unsuppressed instances are counted
+  separately, in total, per risk, and per alert type.
 * An artifact with the JSON and HTML reports, the URL list, and the summary:
   **`dast-reference-development-authenticated`** and **`dast-reference-production-unauthenticated`**. Each is kept
   for 7 days and uploaded on both success and failure.
@@ -265,7 +266,8 @@ docker run --rm --network host \
 pwsh ./scripts/Write-ZapDastSummary.ps1 \
   -ReportPath ./artifacts/dast/development-authenticated/reference-development-authenticated-report.json \
   -UrlListPath ./artifacts/dast/development-authenticated/reference-development-authenticated-urls.txt \
-  -CanaryUrl 'http://localhost:8080/governance-explorer?password=zap-passive-canary'
+  -CanaryUrl 'http://localhost:8080/governance-explorer?password=zap-passive-canary' \
+  -SuppressionsPath ./.zap/alert-suppressions.json -Environment development-authenticated
 
 docker compose down --volumes
 rm -rf "$RUNNER_TEMP/development-session"
@@ -291,14 +293,25 @@ docker run --rm --network host \
 pwsh ./scripts/Write-ZapDastSummary.ps1 \
   -ReportPath ./artifacts/dast/production-unauthenticated/reference-production-unauthenticated-report.json \
   -UrlListPath ./artifacts/dast/production-unauthenticated/reference-production-unauthenticated-urls.txt \
-  -CanaryUrl 'http://localhost:8080/Account/Login?password=zap-passive-canary'
+  -CanaryUrl 'http://localhost:8080/Account/Login?password=zap-passive-canary' \
+  -SuppressionsPath ./.zap/alert-suppressions.json -Environment production-unauthenticated
 
 "${compose[@]}" down --volumes
 rm -rf "$RUNNER_TEMP/production-secrets"
 ```
 
 Run `./scripts/Write-ZapDastSummary.ps1 -SelfTest` after changing the summary, scope-guard, canary, gate, or
-suppression logic. CI runs it in the `Build and test` job, so a regression fails CI even if no scan runs.
+suppression logic, or `.zap/alert-suppressions.json`. The self-test also loads the checked-in dispositions. CI runs it
+in the `Build and test` job, so a regression or an invalid disposition fails CI even if no scan runs.
+
+To triage a CI run without Docker, download its reports into an empty scratch directory and run the summary script
+against them with the same arguments as above:
+
+```bash
+gh run download <run-id> --repo AsiBackbone/ReferenceApplication --pattern 'dast-*' --dir "$SCRATCH/dast"
+```
+
+Treat downloaded reports as untrusted data: they contain responses from the scanned host.
 
 ## Alert triage
 
@@ -314,18 +327,93 @@ Classify every alert in the reports into exactly one category:
 Triage Development findings with the host in mind: some behavior, such as the demo identity and the demonstration
 features, exists only in Development and never ships in the Production-shaped host.
 
-The summary script already supports rule- and URL-scoped suppressions with a rationale, an owner, and a review
-condition, and rejects broad patterns. The suppression file and the alert gate are introduced in the later stages.
+The passive-scan canary is an intentional fixture, not a finding. It is never triaged and can never be suppressed.
+
+### Baseline dispositions
+
+`.zap/alert-suppressions.json` records the reviewed baseline: alerts that triage classified as acceptable platform
+behavior or a scanner limitation. Both CI summary steps apply it with `-SuppressionsPath` and their own `-Environment`.
+A suppressed instance is still in the reports and the job summary, counted as suppressed, so it stays visible. The
+format follows the [NCAT pilot](https://github.com/AsiBackbone/NetCoreApplicationTemplate/pull/770) and adds an
+environment, a disposition, and a review-by date:
+
+```json
+{
+  "suppressions": [
+    {
+      "pluginId": "10112",
+      "environment": "development-authenticated",
+      "urlPattern": "^http://localhost:8080/governance-explorer$",
+      "disposition": "acceptable-platform-behavior",
+      "rationale": "Why the alert is not a defect here, with the CI runs that show it.",
+      "owner": "@cdcavell",
+      "reviewBy": "2027-05-31",
+      "reviewCondition": "When to remove or re-review the entry."
+    }
+  ]
+}
+```
+
+Every field is required:
+
+| Field | Rule |
+|:---|:---|
+| `pluginId` | One numeric ZAP rule ID. A rule is never suppressed globally |
+| `environment` | `production-unauthenticated` or `development-authenticated`. An entry applies to that scan only |
+| `urlPattern` | A regular expression anchored with `^` and `$`, starting with the literal `http://localhost:8080/` and one literal path. Only a query part after `\?` may use regular-expression syntax. Alternation (`\|`), catch-alls, and patterns that match unrelated paths are rejected |
+| `disposition` | `acceptable-platform-behavior` or `scanner-limitation`, from the triage table above. Defects are fixed, not suppressed |
+| `rationale` | Why the alert is not a defect on that URL, with the evidence (CI run IDs) |
+| `owner` | A code owner from `.github/CODEOWNERS`, accountable for the review |
+| `reviewBy` | A `yyyy-MM-dd` date. After it, the entry suppresses nothing and the summary lists it until it is renewed or removed |
+| `reviewCondition` | What would make the entry obsolete or require a new review |
+
+No entry may match either canary URL, for any rule. The summary script rejects the whole file if one does, and never
+counts an instance on the canary URL as suppressed even if a pattern slipped through. The script also rejects a file
+with a missing, empty, or malformed field. `RepositoryControlsTests` pins the same rules, so an invalid entry fails the
+build before any scan runs.
+
+The baseline recorded from the stage 1 and stage 2 runs on `main` (runs 46189217263, 46190933894, and 46192101171, plus
+the three stage 1 pull-request runs) is:
+
+| Scan | Rule | URL | Decision |
+|:---|:---|:---|:---|
+| Both | 10024 Sensitive Information in URL | The canary URL | Intentional fixture. Never suppressed |
+| Production-shaped | None other | | No other alert. The security headers, cookies, and redirects raised nothing |
+| Development | 10112 Session Management Response Identified | `/governance-explorer`, `/Account/Login` | Acceptable platform behavior: the ASP.NET Core antiforgery cookie, not a session identifier. Suppressed |
+| Development | 10112 Session Management Response Identified | The canary URL | Same cookie. Left unsuppressed, because nothing on a canary URL is suppressed |
+| Development | 10024 Sensitive Information in URL | `/governance-explorer?…&password=zap-passive-canary…` | Scanner limitation: the spider copies the canary query into GET requests built from the explorer's script-driven forms, which the explorer ignores. Suppressed for the literal canary value only |
+| Development | 10027 Suspicious Comments | `/js/governance-explorer.js` | False positive on the word "query" in a code comment. Fixed by rewording the comment, not suppressed |
+
+All of these alerts are Informational. Neither scan raised a Low, Medium, or High alert.
+
+#### Adding or changing a disposition
+
+1. Download the reports of at least two recent runs and confirm that the alert is stable, on the same rule and URL.
+2. Classify it with the triage table. Fix defects instead of suppressing them.
+3. Add one entry per rule, environment, and URL, with the narrowest pattern that covers the observed instances. Quote
+   the run IDs in the rationale. Set `reviewBy` no more than six months ahead.
+4. Run `./scripts/Write-ZapDastSummary.ps1 -SelfTest`, the summary script against the downloaded reports, and the
+   `RepositoryControlsTests`.
+5. List the entry and its evidence in the pull request. A maintainer reviews and approves each disposition. An agent
+   may propose dispositions but never approves them.
+
+#### Reviewing dispositions
+
+The job summary lists dispositions that matched nothing (`unused`) and those past their review-by date. Remove an
+unused entry once its review condition is met. For an expired entry, check the latest reports: renew `reviewBy` with
+updated evidence, or remove the entry. Re-review an entry whenever the page, cookie, or form it covers changes.
 
 ## Rollout
 
 1. **Production-shaped, unauthenticated, report-only (done).** Bounded spider and passive analysis, reports, job
    summary, anonymous-challenge check, scope guard, and passive-scan canary.
-2. **Development, authenticated, report-only (current).** `.zap/reference-development-authenticated.yaml` scans the
+2. **Development, authenticated, report-only (done).** `.zap/reference-development-authenticated.yaml` scans the
    Development host on the job's own disposable volumes, with a synthetic demo session created at runtime, masked,
    never committed, and proven on `/governance-explorer` before crawling. A failed sign-in or session check fails the
    job instead of scanning as anonymous.
-3. **Human review and narrow baseline dispositions** in a reviewed suppression file.
+3. **Human review and narrow baseline dispositions (current).** `.zap/alert-suppressions.json` holds the rule-, URL-,
+   and environment-scoped dispositions described under [Baseline dispositions](#baseline-dispositions). Both scans
+   apply them and report suppressed and unsuppressed instances separately. They remain report-only.
 4. **Controlled regression** proving that an unsuppressed alert is detected, using a test-only insecure response that
    is removed afterwards.
 5. **Enforcement** for new unsuppressed Medium and High alerts only.
