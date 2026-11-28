@@ -131,9 +131,22 @@ function ConvertTo-ZapSuppressionList {
         throw "Alert suppressions file is not valid JSON: $($_.Exception.Message)"
     }
 
-    $entries = Get-PropertyValue -InputObject $document -Name 'suppressions'
-    if ($null -eq $document -or $null -eq $document.PSObject.Properties['suppressions']) {
+    # The root must be an object whose only property is a 'suppressions' JSON array. Read it by plain assignment, because
+    # a function return would unroll a one-element array, and an object in place of the array would pass as one entry.
+    if ($document -isnot [System.Management.Automation.PSCustomObject] -or
+        $null -eq $document.PSObject.Properties['suppressions']) {
         throw "Alert suppressions file must contain a 'suppressions' array."
+    }
+
+    foreach ($property in $document.PSObject.Properties) {
+        if ($property.Name -cne 'suppressions') {
+            throw "Alert suppressions file has unknown top-level field '$($property.Name)'."
+        }
+    }
+
+    $entries = $document.PSObject.Properties['suppressions'].Value
+    if ($entries -isnot [System.Array]) {
+        throw "Alert suppressions file 'suppressions' must be a JSON array."
     }
 
     $list = [System.Collections.Generic.List[object]]::new()
@@ -757,6 +770,13 @@ function Invoke-SelfTest {
         '{ "suppressions": [ { "pluginId": "10038", "urlPattern": "^http://localhost:8080/x$", "rationale": "r", "owner": "o", "reviewCondition": "c" }, null ] }',
         '{ "suppressions": [ "^http://localhost:8080/x$" ] }',
         '{ "suppressions": null }',
+        # The suppressions value must be an array, and it must be the only top-level field. These entries are otherwise
+        # valid once completed, so only the container shape makes them invalid.
+        '{ "suppressions": { "pluginId": "10038", "urlPattern": "^http://localhost:8080/x$", "rationale": "r", "owner": "o", "reviewCondition": "c" } }',
+        '{ "suppressions": "^http://localhost:8080/x$" }',
+        '{ "suppressions": 1 }',
+        '[ { "pluginId": "10038", "urlPattern": "^http://localhost:8080/x$", "rationale": "r", "owner": "o", "reviewCondition": "c" } ]',
+        '{ "suppressions": [ { "pluginId": "10038", "urlPattern": "^http://localhost:8080/x$", "rationale": "r", "owner": "o", "reviewCondition": "c" } ], "globalSuppressions": [] }',
         # Catch-alls rooted at the authorized origin, and patterns for any other origin.
         '{ "suppressions": [ { "pluginId": "10038", "urlPattern": "^http://localhost:8080/.*$", "rationale": "r", "owner": "o", "reviewCondition": "c" } ] }',
         '{ "suppressions": [ { "pluginId": "10038", "urlPattern": "^http://localhost:8080/(.*)$", "rationale": "r", "owner": "o", "reviewCondition": "c" } ] }',
