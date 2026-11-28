@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ReferenceApplication.Web.Tests.Infrastructure;
@@ -378,6 +379,89 @@ public sealed partial class RepositoryControlsTests
         AssertPassiveLoopbackOnlyGetPlan(plan);
     }
 
+    /// <summary>
+    /// Verifies that the OWASP ZAP baseline dispositions (#194, rollout stage 3) stay narrow and reviewable: every entry
+    /// names one rule, one scan environment and one anchored URL on the loopback origin, carries a disposition, a
+    /// justification, a code owner, a review-by date and a review condition, and no entry can match either passive-scan
+    /// canary URL. Both CI scans apply the file for their own environment and stay report-only.
+    /// </summary>
+    [Fact]
+    public void ZapBaselineDispositions_AreRuleAndUrlScopedJustifiedOwnedAndNeverSuppressTheCanary()
+    {
+        const string origin = "http://localhost:8080/";
+        string[] environments = ["production-unauthenticated", "development-authenticated"];
+        string[] dispositions = ["acceptable-platform-behavior", "scanner-limitation"];
+        string[] fields = ["pluginId", "environment", "urlPattern", "disposition", "rationale", "owner", "reviewBy", "reviewCondition"];
+        string[] canaryUrls =
+        [
+            "http://localhost:8080/Account/Login?password=zap-passive-canary",
+            "http://localhost:8080/governance-explorer?password=zap-passive-canary",
+        ];
+        string[] breadthProbes =
+        [
+            origin,
+            origin + "referenceapplication-suppression-breadth-probe",
+            origin + "referenceapplication-suppression-breadth-probe/nested?probe=1",
+        ];
+        string codeOwners = RepositoryFiles.ReadAllText(".github/CODEOWNERS");
+
+        using var document = JsonDocument.Parse(RepositoryFiles.ReadAllText(".zap/alert-suppressions.json"));
+        Assert.Equal(["suppressions"], document.RootElement.EnumerateObject().Select(property => property.Name));
+        JsonElement[] entries = [.. document.RootElement.GetProperty("suppressions").EnumerateArray()];
+        HashSet<string> keys = new(StringComparer.Ordinal);
+
+        foreach (JsonElement entry in entries)
+        {
+            Assert.Equal(JsonValueKind.Object, entry.ValueKind);
+            Assert.Equal(fields.Order(StringComparer.Ordinal), entry.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+            Assert.All(entry.EnumerateObject(), property =>
+            {
+                Assert.Equal(JsonValueKind.String, property.Value.ValueKind);
+                Assert.False(string.IsNullOrWhiteSpace(property.Value.GetString()), $"Disposition field '{property.Name}' must not be empty.");
+            });
+
+            string pluginId = entry.GetProperty("pluginId").GetString()!;
+            string environment = entry.GetProperty("environment").GetString()!;
+            string pattern = entry.GetProperty("urlPattern").GetString()!;
+            Assert.Matches(ZapPluginIdRegex(), pluginId);
+            Assert.Contains(environment, environments);
+            Assert.Contains(entry.GetProperty("disposition").GetString(), dispositions);
+            Assert.True(keys.Add($"{pluginId} {environment} {pattern}"), $"Duplicate disposition for rule {pluginId} in {environment}: {pattern}");
+
+            // Justified, owned, and dated: a real explanation, an owner from CODEOWNERS, and a calendar review-by date.
+            Assert.True(entry.GetProperty("rationale").GetString()!.Length >= 80, $"Rule {pluginId} {pattern} needs a substantive rationale.");
+            string owner = entry.GetProperty("owner").GetString()!;
+            Assert.StartsWith("@", owner, StringComparison.Ordinal);
+            Assert.Contains(" " + owner, codeOwners, StringComparison.Ordinal);
+            Assert.True(
+                DateOnly.TryParseExact(entry.GetProperty("reviewBy").GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+                $"Rule {pluginId} {pattern} needs a yyyy-MM-dd review-by date.");
+
+            // Rule and URL scoped: anchored at both ends, rooted at the loopback origin, one literal path, no alternation.
+            Assert.Matches(ZapSuppressionPatternRegex(), pattern);
+            Assert.DoesNotMatch(ZapUnescapedAlternationRegex(), pattern);
+            var regex = new Regex(pattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            Assert.All(breadthProbes, probe => Assert.False(regex.IsMatch(probe), $"Rule {pluginId} {pattern} is too broad: it matches {probe}."));
+
+            // The canary can never be suppressed, for any rule.
+            Assert.All(canaryUrls, canary => Assert.False(regex.IsMatch(canary), $"Rule {pluginId} {pattern} matches the passive-scan canary {canary}."));
+        }
+
+        // Both scans apply the file for their own environment, and neither fails on alerts yet (stages 4 and 5).
+        string workflow = RepositoryFiles.ReadAllText(_ciWorkflowPath);
+        foreach ((string step, string environment) in new[]
+        {
+            ("Summarize OWASP ZAP DAST results (Development, authenticated)", "development-authenticated"),
+            ("Summarize OWASP ZAP DAST results (Production-shaped, unauthenticated)", "production-unauthenticated"),
+        })
+        {
+            string summaryStep = ReadStep(workflow, step);
+            Assert.Contains("-SuppressionsPath './.zap/alert-suppressions.json'", summaryStep, StringComparison.Ordinal);
+            Assert.Contains($"-Environment '{environment}'", summaryStep, StringComparison.Ordinal);
+            Assert.DoesNotContain("-FailOnRisk", summaryStep, StringComparison.Ordinal);
+        }
+    }
+
     private static void AssertPassiveLoopbackOnlyGetPlan(string plan)
     {
         Assert.Contains("postForm: false", plan, StringComparison.Ordinal);
@@ -485,4 +569,15 @@ public sealed partial class RepositoryControlsTests
     // The official ZAP image, pinned by an immutable sha256 digest rather than a mutable tag.
     [GeneratedRegex(@"^  ZAP_IMAGE: ghcr\.io/zaproxy/zaproxy@sha256:[0-9a-f]{64} # \d+\.\d+\.\d+ \(stable\)$", RegexOptions.Multiline)]
     private static partial Regex ZapImageRegex();
+
+    [GeneratedRegex(@"^\d+$")]
+    private static partial Regex ZapPluginIdRegex();
+
+    // A baseline disposition URL pattern: the literal loopback origin, one literal path (letters, digits, '/', '_', '~',
+    // '%', '-', or escaped '.' and '-'), and an optional query part after an escaped '?', anchored at both ends.
+    [GeneratedRegex(@"^\^http://localhost:8080/[A-Za-z0-9_~-](?:[A-Za-z0-9_~%/-]|\\[.\-])*(?:\\\?.*)?(?<!\\)\$$")]
+    private static partial Regex ZapSuppressionPatternRegex();
+
+    [GeneratedRegex(@"(?<!\\)(?:\\\\)*\|")]
+    private static partial Regex ZapUnescapedAlternationRegex();
 }

@@ -1847,7 +1847,7 @@
                 void loadEvidence();
                 if (notification.kind === "lifecycle-event") {
                     // The lifecycle notification is published inside the outbox destination before the dispatcher
-                    // marks the source entry delivered. Re-query once more after that transaction can commit.
+                    // marks the source entry delivered. Load the evidence once more after that transaction can commit.
                     window.setTimeout(() => void loadEvidence(), 750);
                 }
             }

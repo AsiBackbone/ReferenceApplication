@@ -298,7 +298,8 @@ jobs:
           esac
 
       # Report-only: the scope guard and the passive-scan canary fail the job; alerts do not, until the later rollout
-      # stages add reviewed suppressions and the alert gate.
+      # stages add the alert gate. The reviewed baseline dispositions in .zap/alert-suppressions.json for this
+      # environment are applied, so the summary reports suppressed and unsuppressed instances separately.
       - name: Summarize OWASP ZAP DAST results (Development, authenticated)
         if: always() && steps.zap-development.outcome != 'skipped'
         shell: pwsh
@@ -313,6 +314,8 @@ jobs:
                 -UrlListPath (Join-Path $reportDir 'reference-development-authenticated-urls.txt') `
                 -AllowedOrigin 'http://localhost:8080' `
                 -CanaryUrl 'http://localhost:8080/governance-explorer?password=zap-passive-canary' `
+                -SuppressionsPath './.zap/alert-suppressions.json' `
+                -Environment 'development-authenticated' `
                 -SummaryPath $summaryFile
           }
           finally {
@@ -442,7 +445,8 @@ jobs:
           esac
 
       # Report-only: the scope guard and the passive-scan canary fail the job; alerts do not, until the later rollout
-      # stages add reviewed suppressions and the alert gate.
+      # stages add the alert gate. The reviewed baseline dispositions in .zap/alert-suppressions.json for this
+      # environment are applied, so the summary reports suppressed and unsuppressed instances separately.
       - name: Summarize OWASP ZAP DAST results (Production-shaped, unauthenticated)
         if: always() && steps.zap-production.outcome != 'skipped'
         shell: pwsh
@@ -457,6 +461,8 @@ jobs:
                 -UrlListPath (Join-Path $reportDir 'reference-production-unauthenticated-urls.txt') `
                 -AllowedOrigin 'http://localhost:8080' `
                 -CanaryUrl 'http://localhost:8080/Account/Login?password=zap-passive-canary' `
+                -SuppressionsPath './.zap/alert-suppressions.json' `
+                -Environment 'production-unauthenticated' `
                 -SummaryPath $summaryFile
           }
           finally {
