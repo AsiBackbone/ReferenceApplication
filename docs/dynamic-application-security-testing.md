@@ -7,7 +7,8 @@ pilot ([NetCoreApplicationTemplate#767](https://github.com/AsiBackbone/NetCoreAp
 same pinned scanner, the same loopback-only boundary, the same post-scan scope guard and passive-scan canary, and the
 same staged rollout.
 
-The scans are in **rollout stage 2: report-only**. Two disposable hosts are scanned in the `Container smoke test` job:
+The scans are **report-only**. Rollout stages 1 to 4 are done; the alert gate is stage 5 (see [Rollout](#rollout)). Two
+disposable hosts are scanned in the `Container smoke test` job:
 
 | Phase | Host | Authentication | Plan |
 |:---|:---|:---|:---|
@@ -403,6 +404,49 @@ The job summary lists dispositions that matched nothing (`unused`) and those pas
 unused entry once its review condition is met. For an expired entry, check the latest reports: renew `reviewBy` with
 updated evidence, or remove the entry. Re-review an entry whenever the page, cookie, or form it covers changes.
 
+## Controlled regression
+
+Rollout stage 4 proved that the scans detect a new insecure response and that the planned alert gate would fail on it.
+The evidence comes from CI runs on throwaway branches cut from the stage 3 branch. The branches were deleted afterwards
+and never opened as pull requests, and nothing from them was merged.
+
+The insecure response was a configuration change only. The Production-shaped host was given
+`ReferenceApplication__SecurityHeaders__Enabled: "false"` in `docker-compose.production.yml`, which binds to
+`ReferenceApplication:SecurityHeaders:Enabled` (`ApplicationSecurityHeadersOptions.SectionName`). A temporary step
+confirmed it took effect before the scan: `/Account/Login` answered without `Content-Security-Policy`,
+`X-Frame-Options`, or `X-Content-Type-Options`. The Development host was unchanged and served as the control.
+
+| Path | Run | Result |
+|:---|:---|:---|
+| Normal baseline (stage 3) | [46194451611](https://github.com/AsiBackbone/ReferenceApplication/actions/runs/46194451611) | Production-shaped: 1 instance, the canary. Development: 9 instances, 7 suppressed, 2 unsuppressed, all Informational. `-FailOnRisk Medium` against both reports **passes** |
+| Security headers off in the Production-shaped host | [46195358284](https://github.com/AsiBackbone/ReferenceApplication/actions/runs/46195358284) | Report-only job succeeded. Production-shaped summary: 14 instances, **0 suppressed, 14 unsuppressed**: Medium 10038 CSP Header Not Set (5), Medium 10020 Missing Anti-clickjacking Header (4), Low 10021 X-Content-Type-Options Header Missing (4), and the canary. Canary detected, scope guard passed. `-FailOnRisk Medium` with the dispositions **fails on exactly Medium 10038 and 10020**. The unchanged Development report still passes |
+| Timeout: Production-shaped ZAP bound cut to 3 seconds | [46195832234](https://github.com/AsiBackbone/ReferenceApplication/actions/runs/46195832234) | `ZAP exited with code 124 after 4 seconds` and the "exceeded its bound" error annotation failed the job. The summary step failed because no report was written, and the artifact held only the summary. The ZAP container, the Production-shaped containers, the three volumes and the network were removed, and `$RUNNER_TEMP/production-secrets` was deleted |
+| Cancellation during the Development ZAP step | [46195423539](https://github.com/AsiBackbone/ReferenceApplication/actions/runs/46195423539) | ZAP step `cancelled`. Every `always()` cleanup step ran: the ZAP container, the Development containers, the three Compose volumes and the network were removed, and neither `$RUNNER_TEMP/development-session` nor `$RUNNER_TEMP/production-secrets` remained |
+
+A first timeout attempt with a 20 second bound
+([46195420991](https://github.com/AsiBackbone/ReferenceApplication/actions/runs/46195420991)) did not exercise the
+path: the Production-shaped scan finished in 14 seconds. It still confirmed the cleanup after a successful run.
+
+The cancellation run also showed a gap. The cancellation arrived after ZAP had written its reports but before the scan
+step's session-leak check, and the `always()` upload step still published the Development reports. They held no
+session cookie, only the antiforgery cookie name, but they were published without that check. The leak check should
+move to a step that runs before the upload on every outcome.
+
+The regression is kept permanently in `./scripts/Write-ZapDastSummary.ps1 -SelfTest`, which CI runs in the `Build and
+test` job. Its fixture carries the rule IDs, risks, and instance URLs of run 46195358284 and applies the checked-in
+dispositions for `production-unauthenticated`. It asserts that the Medium gate fails on exactly 10020 (4 instances)
+and 10038 (5 instances), that no disposition suppresses them, that the canary and scope guard still pass, and that the
+same report without the header alerts passes. `RepositoryControlsTests` asserts that no scanned host overrides
+`SecurityHeaders` and that the shipped defaults keep the headers on.
+
+To repeat the regression locally, add the override to the `referenceapplication.web` environment in
+`docker-compose.production.yml` (never commit it), follow
+[Production-shaped, unauthenticated](#production-shaped-unauthenticated), and add `-FailOnRisk Medium` to the summary
+command. The script must exit non-zero and list 10038 and 10020 under "Alerts failing the gate". Then tear the host
+down and revert the override with `git checkout -- docker-compose.production.yml`. To repeat it in CI, push a throwaway
+branch with the override and run `gh workflow run ci.yml --ref <branch>`. Download the `dast-*` artifacts as described
+under [Local reproduction](#local-reproduction), run the summary with `-FailOnRisk Medium`, then delete the branch.
+
 ## Rollout
 
 1. **Production-shaped, unauthenticated, report-only (done).** Bounded spider and passive analysis, reports, job
@@ -411,12 +455,14 @@ updated evidence, or remove the entry. Re-review an entry whenever the page, coo
    Development host on the job's own disposable volumes, with a synthetic demo session created at runtime, masked,
    never committed, and proven on `/governance-explorer` before crawling. A failed sign-in or session check fails the
    job instead of scanning as anonymous.
-3. **Human review and narrow baseline dispositions (current).** `.zap/alert-suppressions.json` holds the rule-, URL-,
+3. **Human review and narrow baseline dispositions (done).** `.zap/alert-suppressions.json` holds the rule-, URL-,
    and environment-scoped dispositions described under [Baseline dispositions](#baseline-dispositions). Both scans
    apply them and report suppressed and unsuppressed instances separately. They remain report-only.
-4. **Controlled regression** proving that an unsuppressed alert is detected, using a test-only insecure response that
-   is removed afterwards.
-5. **Enforcement** for new unsuppressed Medium and High alerts only.
+4. **Controlled regression (done).** A test-only insecure response on a throwaway branch proved that the scan reports
+   new Medium alerts as unsuppressed and that the stage 5 gate fails on exactly those alerts. The insecure response was
+   removed and the regression is kept as a self-test fixture. See [Controlled regression](#controlled-regression).
+5. **Enforcement (next)** for new unsuppressed Medium and High alerts only: both summary steps pass
+   `-FailOnRisk Medium`.
 
 ## Limits of the assurance
 

@@ -742,6 +742,64 @@ function Invoke-SelfTest {
     $otherRule = Get-ZapDastResult -ReportJson $gateReport -Origin $origin -FailOnRisk Medium -Environment $fixtureEnvironment -Today $fixtureToday -Suppressions $wrongPlugin
     Assert-True ($otherRule.GateViolations.Count -eq 1) 'A suppression for a different rule must not suppress the alert.'
 
+    # Controlled regression (#194, rollout stage 4). The alerts, rule IDs, risks, and instance URLs of CI run
+    # 46195358284, in which a throwaway branch switched ReferenceApplication:SecurityHeaders:Enabled off in the
+    # Production-shaped host. The checked-in dispositions are applied for that environment, as in CI. The Medium gate
+    # must fail on exactly the two Medium header alerts, while the same report without the header alerts, which is the
+    # normal Production-shaped result (CI run 46194451611), must pass.
+    $regressionReport = @'
+{
+  "@programName": "ZAP",
+  "@version": "2.17.0",
+  "site": [ { "@name": "http://localhost:8080", "alerts": [
+    { "pluginid": "10038", "name": "Content Security Policy (CSP) Header Not Set", "riskcode": "2", "count": "5",
+      "instances": [ { "uri": "http://localhost:8080/" }, { "uri": "http://localhost:8080/Account/Login" },
+        { "uri": "http://localhost:8080/Account/Login?password=zap-passive-canary" },
+        { "uri": "http://localhost:8080/Account/Login?returnUrl=https%3A%2F%2Fexample.invalid%2F" },
+        { "uri": "http://localhost:8080/Home/Error/500" } ] },
+    { "pluginid": "10020", "name": "Missing Anti-clickjacking Header", "riskcode": "2", "count": "4",
+      "instances": [ { "uri": "http://localhost:8080/" }, { "uri": "http://localhost:8080/Account/Login" },
+        { "uri": "http://localhost:8080/Account/Login?ReturnUrl=%2Frobots.txt" },
+        { "uri": "http://localhost:8080/Account/Login?password=zap-passive-canary" } ] },
+    { "pluginid": "10021", "name": "X-Content-Type-Options Header Missing", "riskcode": "1", "count": "4",
+      "instances": [ { "uri": "http://localhost:8080/Account/Login?password=zap-passive-canary" },
+        { "uri": "http://localhost:8080/health" }, { "uri": "http://localhost:8080/health/audit-integrity" },
+        { "uri": "http://localhost:8080/health/live" } ] },
+    { "pluginid": "10024", "name": "Information Disclosure - Sensitive Information in URL", "riskcode": "0", "count": "1",
+      "instances": [ { "uri": "http://localhost:8080/Account/Login?password=zap-passive-canary" } ] } ] } ]
+}
+'@
+    $regressionCanaryUrl = 'http://localhost:8080/Account/Login?password=zap-passive-canary'
+    $regressionEnvironment = 'production-unauthenticated'
+    $regressionDispositionsPath = Join-Path -Path $PSScriptRoot -ChildPath '../.zap/alert-suppressions.json'
+    $regressionDispositions = @()
+    if (Test-Path -LiteralPath $regressionDispositionsPath -PathType Leaf) {
+        try {
+            $regressionDispositions = ConvertTo-ZapSuppressionList -Origin $origin -SuppressionsJson (Get-Content -LiteralPath $regressionDispositionsPath -Raw) -CanaryUrls @($regressionCanaryUrl)
+        }
+        catch {
+            # The checked-in dispositions check at the end of the self-test reports an invalid file.
+            $regressionDispositions = @()
+        }
+    }
+
+    $regression = Get-ZapDastResult -ReportJson $regressionReport -Origin $origin -CanaryUrl $regressionCanaryUrl -FailOnRisk Medium -Environment $regressionEnvironment -Today $fixtureToday -Suppressions $regressionDispositions
+    $regressionGate = @($regression.GateViolations | ForEach-Object { "$($_.Risk) $($_.PluginId) $($_.Unsuppressed)" } | Sort-Object)
+    Assert-True ($regression.CanaryDetected -and $regression.ScopeViolations.Count -eq 0) 'The controlled regression must keep the canary detected and the scope guard passing.'
+    Assert-True (($regressionGate -join ', ') -ceq 'Medium 10020 4, Medium 10038 5') "The controlled regression must fail the Medium gate on exactly 10020 (4) and 10038 (5) unsuppressed instances, found '$($regressionGate -join ', ')'."
+    Assert-True ($regression.SuppressedCount -eq 0 -and $regression.UnsuppressedCount -eq 14) 'No checked-in disposition may suppress the controlled regression alerts.'
+    $regressionMarkdown = ConvertTo-ZapDastMarkdown -Result $regression -Origin $origin
+    Assert-True ($regressionMarkdown.Contains('| Medium | 10038 | Content Security Policy (CSP) Header Not Set | 5 | 0 | 5 |') -and $regressionMarkdown.Contains('| Medium | 10020 | Missing Anti-clickjacking Header | 4 | 0 | 4 |')) 'The controlled regression summary must list both Medium alerts as unsuppressed.'
+    $regressionReportOnly = Get-ZapDastResult -ReportJson $regressionReport -Origin $origin -CanaryUrl $regressionCanaryUrl -Environment $regressionEnvironment -Today $fixtureToday -Suppressions $regressionDispositions
+    Assert-True ($regressionReportOnly.GateViolations.Count -eq 0) 'The controlled regression must stay report-only without -FailOnRisk.'
+    $regressionLowGate = Get-ZapDastResult -ReportJson $regressionReport -Origin $origin -CanaryUrl $regressionCanaryUrl -FailOnRisk Low -Environment $regressionEnvironment -Today $fixtureToday -Suppressions $regressionDispositions
+    Assert-True (@($regressionLowGate.GateViolations).Count -eq 3) 'A Low gate must also catch the controlled regression Low alert 10021.'
+
+    $baselineReport = $regressionReport -replace '(?s)    \{ "pluginid": "10038".*?(    \{ "pluginid": "10024")', '$1'
+    Assert-True ($baselineReport -ne $regressionReport -and -not $baselineReport.Contains('"10020"')) 'The baseline fixture must remove the header alerts.'
+    $baseline = Get-ZapDastResult -ReportJson $baselineReport -Origin $origin -CanaryUrl $regressionCanaryUrl -FailOnRisk Medium -Environment $regressionEnvironment -Today $fixtureToday -Suppressions $regressionDispositions
+    Assert-True ($baseline.CanaryDetected -and $baseline.GateViolations.Count -eq 0 -and $baseline.InstanceCount -eq 1) 'The normal Production-shaped result (only the canary) must pass the Medium gate.'
+
     $noInstances = Get-ZapDastResult -ReportJson '{ "site": [ { "@name": "http://localhost:8080", "alerts": [ { "pluginid": "40012", "name": "x", "riskcode": "3", "count": "1" } ] } ] }' -Origin $origin -FailOnRisk Medium -Environment $fixtureEnvironment -Today $fixtureToday -Suppressions $both
     Assert-True ($noInstances.GateViolations.Count -eq 1) 'An alert without listed instances must not be treated as suppressed.'
 

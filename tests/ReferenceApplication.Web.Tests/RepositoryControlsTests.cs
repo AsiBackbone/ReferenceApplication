@@ -462,6 +462,41 @@ public sealed partial class RepositoryControlsTests
         }
     }
 
+    /// <summary>
+    /// Verifies that the OWASP ZAP controlled regression (#194, rollout stage 4) left nothing behind and stays covered:
+    /// the scanned hosts never switch security headers off through Compose or the workflow, the shipped defaults keep
+    /// them on, and the summary self-test that CI runs keeps the regression's real alerts as a fixture.
+    /// </summary>
+    [Fact]
+    public void ZapControlledRegression_IsRemovedFromTheScannedHostsAndKeptAsASelfTestFixture()
+    {
+        // The test-only insecure response was a SecurityHeaders override on a throwaway branch. No scanned host may carry
+        // one, so the scans observe the headers the application ships with.
+        foreach (string path in new[] { "docker-compose.yml", "docker-compose.production.yml", _ciWorkflowPath })
+        {
+            Assert.DoesNotContain("SecurityHeaders", RepositoryFiles.ReadAllText(path), StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.DoesNotContain("SecurityHeaders", RepositoryFiles.ReadAllText("src/ReferenceApplication.Web/appsettings.Development.json"), StringComparison.Ordinal);
+        using (var settings = JsonDocument.Parse(RepositoryFiles.ReadAllText("src/ReferenceApplication.Web/appsettings.json")))
+        {
+            JsonElement headers = settings.RootElement.GetProperty("ReferenceApplication").GetProperty("SecurityHeaders");
+            Assert.True(headers.GetProperty("Enabled").GetBoolean());
+            Assert.True(headers.GetProperty("EnableContentSecurityPolicy").GetBoolean());
+        }
+
+        // The self-test keeps the real regression report and its expected Medium gate result.
+        string summaryScript = RepositoryFiles.ReadAllText("scripts/Write-ZapDastSummary.ps1");
+        Assert.Contains("Controlled regression (#194, rollout stage 4)", summaryScript, StringComparison.Ordinal);
+        Assert.Contains("'Medium 10020 4, Medium 10038 5'", summaryScript, StringComparison.Ordinal);
+        Assert.Contains("./scripts/Write-ZapDastSummary.ps1 -SelfTest", RepositoryFiles.ReadAllText(_ciWorkflowPath), StringComparison.Ordinal);
+
+        // The evidence is documented with its run links.
+        string documentation = RepositoryFiles.ReadAllText("docs/dynamic-application-security-testing.md");
+        Assert.Contains("## Controlled regression", documentation, StringComparison.Ordinal);
+        Assert.Contains("https://github.com/AsiBackbone/ReferenceApplication/actions/runs/46195358284", documentation, StringComparison.Ordinal);
+    }
+
     private static void AssertPassiveLoopbackOnlyGetPlan(string plan)
     {
         Assert.Contains("postForm: false", plan, StringComparison.Ordinal);

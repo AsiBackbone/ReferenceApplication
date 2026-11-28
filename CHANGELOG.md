@@ -33,6 +33,14 @@ which the `ncat-v<version>` tags record.
   canary URL, and reports suppressed and unsuppressed instances separately. Its self-test and a repository-controls
   test pin the format. The scans stay report-only. The documentation records the triage of every alert seen so far and
   how to add or review a disposition (#194).
+* A controlled regression for the OWASP ZAP scans (rollout stage 4). On throwaway branches, since deleted, security
+  headers were switched off in the Production-shaped CI host through configuration. The scan reported Medium 10038
+  (CSP) and 10020 (anti-clickjacking) as unsuppressed while the canary and scope guard still passed, and the summary
+  script's `-FailOnRisk Medium` gate failed on exactly those alerts but passed on the normal reports. Throwaway runs
+  also showed that a scan timeout (exit 124) and a cancelled scan still remove the containers, volumes, and generated
+  secrets and session. The summary self-test keeps the regression's real alerts as a fixture, and a
+  repository-controls test checks that no scanned host overrides the security headers. The scans stay report-only.
+  The documentation records the runs and how to repeat the regression (#194).
 
 ### Changed
 
