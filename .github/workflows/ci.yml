@@ -129,8 +129,8 @@ jobs:
   container-smoke-test:
     name: Container smoke test
     runs-on: ubuntu-24.04
-    # Includes the bounded OWASP ZAP scans of the Development and Production-shaped hosts (12 minutes at most each).
-    timeout-minutes: 50
+    # Includes the bounded OWASP ZAP scans of the Development and Production-shaped hosts (20 minutes at most each).
+    timeout-minutes: 70
 
     permissions:
       contents: read
@@ -247,7 +247,7 @@ jobs:
 
       - name: Run OWASP ZAP DAST scan (Development, authenticated)
         id: zap-development
-        timeout-minutes: 13
+        timeout-minutes: 21
         run: |
           set -uo pipefail
           report_dir="$GITHUB_WORKSPACE/artifacts/dast/development-authenticated"
@@ -263,7 +263,7 @@ jobs:
           export ZAP_AUTH_HEADER_VALUE
           started_epoch="$(date +%s)"
           exit_code=0
-          timeout --kill-after=30s 12m docker run \
+          timeout --kill-after=30s 20m docker run \
             --name reference-zap-development \
             --rm \
             --network host \
@@ -284,7 +284,7 @@ jobs:
           case "$exit_code" in
             0) ;;
             2) echo "::error title=OWASP ZAP::The automation plan stopped on a warning, such as a failed authentication check; review the job log."; exit 1 ;;
-            124|137) echo "::error title=OWASP ZAP::The scan exceeded its 12 minute bound."; exit 1 ;;
+            124|137) echo "::error title=OWASP ZAP::The scan exceeded its 20 minute bound."; exit 1 ;;
             *) echo "::error title=OWASP ZAP::The automation plan failed with exit code $exit_code."; exit 1 ;;
           esac
 
@@ -369,7 +369,8 @@ jobs:
                   '- Authentication state: authenticated as the Development demo identity (administrator role, no consequential-execution capability), verified on /governance-explorer before crawling'
                   "- Revision: $env:GITHUB_SHA"
                   "- Scanner image: $env:ZAP_IMAGE"
-                  "- Scan duration: $(if ($env:ZAP_ELAPSED_SECONDS) { $env:ZAP_ELAPSED_SECONDS } else { 'unknown' }) seconds (bound: 12 minutes)"
+                  '- Scan jobs: spider, passive analysis, and a time-bounded, rate-limited active scan with the allowlisted rules in the plan'
+                  "- Scan duration: $(if ($env:ZAP_ELAPSED_SECONDS) { $env:ZAP_ELAPSED_SECONDS } else { 'unknown' }) seconds (bound: 20 minutes)"
               )
               Get-Content -LiteralPath $summaryFile -Raw | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           }
@@ -451,11 +452,12 @@ jobs:
             esac
           done
 
-      # OWASP ZAP scan of the Production-shaped host (#194). Unauthenticated spider and
-      # passive analysis on loopback only. See docs/dynamic-application-security-testing.md for scope and limits.
+      # OWASP ZAP scan of the Production-shaped host (#194). Unauthenticated spider, passive analysis, and a bounded,
+      # rate-limited active scan with an allowlisted rule set, on loopback only. See
+      # docs/dynamic-application-security-testing.md for scope and limits.
       - name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)
         id: zap-production
-        timeout-minutes: 13
+        timeout-minutes: 21
         run: |
           set -uo pipefail
           report_dir="$GITHUB_WORKSPACE/artifacts/dast/production-unauthenticated"
@@ -469,7 +471,7 @@ jobs:
           # already holds port 8080 on the host network. ZAP receives no application secret.
           started_epoch="$(date +%s)"
           exit_code=0
-          timeout --kill-after=30s 12m docker run \
+          timeout --kill-after=30s 20m docker run \
             --name reference-zap-production \
             --rm \
             --network host \
@@ -486,7 +488,7 @@ jobs:
           case "$exit_code" in
             0) ;;
             2) echo "::warning title=OWASP ZAP::The automation plan completed with warnings; review the job log." ;;
-            124|137) echo "::error title=OWASP ZAP::The scan exceeded its 12 minute bound."; exit 1 ;;
+            124|137) echo "::error title=OWASP ZAP::The scan exceeded its 20 minute bound."; exit 1 ;;
             *) echo "::error title=OWASP ZAP::The automation plan failed with exit code $exit_code."; exit 1 ;;
           esac
 
@@ -519,7 +521,8 @@ jobs:
                   '- Authentication state: unauthenticated'
                   "- Revision: $env:GITHUB_SHA"
                   "- Scanner image: $env:ZAP_IMAGE"
-                  "- Scan duration: $(if ($env:ZAP_ELAPSED_SECONDS) { $env:ZAP_ELAPSED_SECONDS } else { 'unknown' }) seconds (bound: 12 minutes)"
+                  '- Scan jobs: spider, passive analysis, and a time-bounded, rate-limited active scan with the allowlisted rules in the plan'
+                  "- Scan duration: $(if ($env:ZAP_ELAPSED_SECONDS) { $env:ZAP_ELAPSED_SECONDS } else { 'unknown' }) seconds (bound: 20 minutes)"
               )
               Get-Content -LiteralPath $summaryFile -Raw | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           }

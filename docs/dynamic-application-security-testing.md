@@ -179,14 +179,13 @@ The plans use the ZAP Automation Framework and run the same jobs:
 | `requestor` | Development: first the authentication check (`/governance-explorer` must answer `200`), then the passive-scan canary and the read-only seeds above. Production-shaped: the passive-scan canary, then health probes, public API routes (including the deprecated `v0.9` version), the challenged `/governance-explorer`, and error paths: an unknown route, a direct request for the error page, and a non-local `returnUrl` that the login page rejects with `400` | - |
 | `spider` | Starts at `/governance-explorer` (Development) or `/` (Production-shaped) and discovers linked pages with GET requests. Forms are parsed but never submitted | 3 minutes, depth 5 |
 | `passiveScan-wait` | Waits for passive analysis to finish | 3 minutes |
+| `delay` | Lets the discovery requests' rate-limit window expire before the active scan | 65 seconds |
+| `activeScan` | Attacks the in-context URLs recorded above with the allowlisted rules below. See [Active scan](#active-scan) | 6 minutes, 2 per rule |
 | `export` | Writes every URL in the session to `<plan>-urls.txt` for the scope guard | - |
 | `report` | Writes `<plan>-report.json` and `.html` | - |
 
-There is no active scan. A strictly time-bounded active scan may be introduced only after the targets and exclusions
-are proven by the passive runs.
-
-Each container run is bounded by `timeout 12m`, each scan step has a 13-minute `timeout-minutes` backstop, the
-Development sign-in step has a 2-minute bound, and the job has a 50-minute bound. For the Production-shaped plan, ZAP
+Each container run is bounded by `timeout 20m`, each scan step has a 21-minute `timeout-minutes` backstop, the
+Development sign-in step has a 2-minute bound, and the job has a 70-minute bound. For the Production-shaped plan, ZAP
 exit code `2` (plan warnings) is reported as a workflow warning. The Development plan sets `failOnWarning: true`, so
 exit code `2` there means a warning, such as the authentication check, stopped the plan, and it fails the job. Any
 other non-zero exit code, including a timeout, fails the job.
@@ -194,9 +193,67 @@ other non-zero exit code, including a timeout, fails the job.
 The Production-shaped scan and its posture assertions share one rate-limit partition (60 requests in a fixed
 60-second window). A separate step, bounded at 2 minutes, therefore waits 60 seconds before the posture assertions, so
 they are never answered with `429`. The wait is outside the scan step, so it never counts against the scan's bound. The
-Development host allows 300 requests per 60 seconds and is removed straight after its scan, so it needs no wait. Some
-scanner requests may themselves be answered with `429`; that is the host's documented rate limiting, and the reports
-show it.
+Development host allows 300 requests per 60 seconds and is removed straight after its scan, so it needs no wait. Within
+each plan, the `delay` job lets the discovery window expire, and the active scan's throttle keeps it below the host's
+limit (see [Active scan](#active-scan)). Some discovery requests may still be answered with `429`; that is the host's
+documented rate limiting, and the reports show it.
+
+### Active scan
+
+The passive rollout (stages 1 to 5) proved the targets, the exclusions, the session check, the scope guard, and the
+gate. Each plan then runs one bounded active scan, as issue #194 allows once those are proven:
+
+* **Target.** The scan is bound to the plan's loopback context. It attacks only the in-context URLs that the requestor
+  and the spider already recorded, all of them GET requests on `http://localhost:8080`, with their own method and
+  without adding query parameters. Every [exclusion](#scope-boundary) still applies, so no excluded, streaming,
+  state-changing, sign-in, or sign-out route is attacked. Anti-CSRF token handling is off, so the scanner never fetches
+  and replays form tokens. Redirections the scanner follows are checked against the scan's scope, and any outside it
+  are skipped.
+* **Bounds.** At most 6 minutes in total and 2 minutes per rule, at low attack strength, with one thread. The
+  Production-shaped host is limited to 60 requests per 60 seconds, so its scan sends at most one request every 1.1
+  seconds. The Development host allows 300, so its scan sends at most four per second. Every attack request carries
+  ZAP's `X-ZAP-Scan-ID` header with the rule ID, so the host's logs can attribute it.
+* **Rules.** The policy is an allowlist: every rule is off unless it is listed in the plan, at a medium alert threshold.
+  `RepositoryControlsTests` pins the list, and it is the same in both plans:
+
+  | Rule | Name |
+  |:---|:---|
+  | 0 | Directory Browsing |
+  | 6 | Path Traversal |
+  | 10045 | Source Code Disclosure - /WEB-INF Folder |
+  | 20019 | External Redirect |
+  | 30001, 30002 | Buffer Overflow, Format String Error |
+  | 40003 | CRLF Injection |
+  | 40008 | Parameter Tampering |
+  | 40009 | Server Side Include |
+  | 40012 | Cross Site Scripting (Reflected) |
+  | 40018 | SQL Injection |
+  | 40028, 40029, 40032, 40034 | ELMAH, Trace.axd, .htaccess, and .env information leaks |
+  | 90019 | Server Side Code Injection |
+  | 90020 | Remote OS Command Injection |
+  | 90024 | Generic Padding Oracle |
+  | 90025 | Expression Language Injection |
+  | 90035 | Server Side Template Injection |
+
+* **Rules kept off,** and pinned off by the same test:
+
+  | Rule | Why |
+  |:---|:---|
+  | 40043 Log4Shell, 40046 SSRF, 40047 Text4Shell, 90023 XXE, 40031 Out-of-band XSS | Out-of-band rules. Their payloads make the target, and ZAP's polling, contact an external callback service |
+  | 7 Remote File Inclusion | Its payloads point the target at public sites |
+  | 90028 Insecure HTTP Method, 10058 GET for POST | They send other HTTP methods than the recorded GET, which could change state |
+  | 40014, 40016, 40017 Persistent XSS | They store payloads and read them back |
+  | 40019 to 40022, 40024, 40027 database-specific SQL injection, 90036, 90037 | Time-based or blind variants, which spend the time bound on sleeps |
+
+  Rules not listed in either table, such as backup-file and hidden-file discovery, are off as well. Enabling one is a
+  reviewed change to the plan, the test, and this table.
+* **Session.** In Development, every attack request carries the same session as the rest of the plan. After the
+  reports are written, a last requestor job checks again that `/governance-explorer` answers `200`. A lost or expired
+  session is a plan warning, which fails the job, so an active scan that ran as anonymous cannot pass unnoticed. The
+  reports are kept for triage.
+* **Results.** Active-scan alerts join the same report, so the scope guard, the canary, the session-leak check, the
+  baseline dispositions, and the Medium and High [alert gate](#alert-gate) apply to them unchanged. A rule or scan that
+  reaches its time bound stops early without failing the job; the report covers what was scanned.
 
 The image is the official ZAP stable image, `ghcr.io/zaproxy/zaproxy`, pinned by immutable digest in the `ZAP_IMAGE`
 variable at the top of `ci.yml`, with a trailing comment recording the matching version. It is the same digest the NCAT
@@ -521,13 +578,15 @@ under [Local reproduction](#local-reproduction), run the summary with `-FailOnRi
    instance that no disposition covers fails CI. Low and Informational alerts stay report-only. See
    [Alert gate](#alert-gate).
 
-All five stages are done. A bounded active scan would be a separate, reviewed change. Issue #194 states that DAST is
-not a security certification, and the limits below still apply.
+All five stages are done. After them, a time-bounded active scan with an allowlisted rule set was added to both
+plans, as issue #194 allows once the targets and exclusions are proven. See [Active scan](#active-scan). Issue #194
+states that DAST is not a security certification, and the limits below still apply.
 
 ## Limits of the assurance
 
-These scans support a narrow claim: a ZAP spider and passive analysis of the signed-in Development CI host and the
-unauthenticated Production-shaped CI host, on loopback, found the reported alerts. They do not show that the
+These scans support a narrow claim: a ZAP spider, passive analysis, and a time-bounded, low-strength active scan with
+an allowlisted rule set, of the signed-in Development CI host and the unauthenticated Production-shaped CI host, on
+loopback, found the reported alerts. They do not show that the
 application, or any deployment built from it, is secure.
 
 In particular, the scans do not cover:
@@ -535,7 +594,8 @@ In particular, the scans do not cover:
 * identities other than the one demo session (administrator role, no consequential-execution capability), so they do
   not show that authorization rules hold for other roles or claims;
 * the excluded routes listed above, including every state-changing and streaming route;
-* active attacks such as injection, until a bounded active scan is added;
+* active attacks beyond the allowlisted rules, at higher strength, on parameters the spider did not record, or past
+  the time bound, including every out-of-band and time-based rule;
 * TLS, the ingress proxy, real identity providers, or hosting infrastructure; or
 * AsiBackbone governance decisions, business rules, and abuse cases, which need authorization tests, threat modeling,
   and manual review.

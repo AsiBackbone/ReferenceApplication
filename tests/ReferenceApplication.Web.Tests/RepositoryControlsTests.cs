@@ -183,12 +183,12 @@ public sealed partial class RepositoryControlsTests
         Assert.True(ready >= 0 && ready < challenged && challenged < scan && scan < posture && posture < teardown,
             "The Production DAST scan must run after readiness and the anonymous-challenge check, and before the posture assertions and teardown.");
 
-        // GitHub Actions bounds: the job, the scan step (12-minute scan plus 30-second kill grace), and the separate
+        // GitHub Actions bounds: the job, the scan step (20-minute scan plus 30-second kill grace), and the separate
         // rate-limit wait.
-        Assert.Equal("50", ReadTimeoutMinutes(workflow, "    name: Container smoke test\n"));
-        Assert.Equal("13", ReadTimeoutMinutes(workflow, "      - name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)\n"));
+        Assert.Equal("70", ReadTimeoutMinutes(workflow, "    name: Container smoke test\n"));
+        Assert.Equal("21", ReadTimeoutMinutes(workflow, "      - name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)\n"));
         Assert.Equal("2", ReadTimeoutMinutes(workflow, "      - name: Wait for the scan's rate-limit window to expire\n"));
-        Assert.Contains("timeout --kill-after=30s 12m docker run", workflow, StringComparison.Ordinal);
+        Assert.Contains("timeout --kill-after=30s 20m docker run", workflow, StringComparison.Ordinal);
         Assert.Contains("--network host", workflow, StringComparison.Ordinal);
         Assert.Contains("zap.sh -cmd -silent -host 127.0.0.1 -port 8090", workflow, StringComparison.Ordinal);
         Assert.Contains("-autorun /zap/plans/reference-production-unauthenticated.yaml", workflow, StringComparison.Ordinal);
@@ -226,7 +226,8 @@ public sealed partial class RepositoryControlsTests
         ];
         Assert.Equal(expectedExclusions.Order(StringComparer.Ordinal), ReadPlanExclusions(plan));
 
-        AssertPassiveLoopbackOnlyGetPlan(plan);
+        // 60 requests per 60 seconds on this host: one request at a time, at most one every 1.1 seconds.
+        AssertBoundedLoopbackOnlyGetPlan(plan, "reference-production-loopback", "1100");
     }
 
     /// <summary>
@@ -258,11 +259,11 @@ public sealed partial class RepositoryControlsTests
                 upload < cleanup && cleanup < teardown && teardown < production,
             "The Development DAST scan must run after the demo host is served and the session is verified, and before the Development teardown and the Production-shaped phase.");
 
-        // Bounds: the sign-in, and the scan step (12-minute scan plus 30-second kill grace).
+        // Bounds: the sign-in, and the scan step (20-minute scan plus 30-second kill grace).
         Assert.Equal("2", ReadTimeoutMinutes(workflow, "      - name: Sign in with the Development demo identity\n"));
-        Assert.Equal("13", ReadTimeoutMinutes(workflow, "      - name: Run OWASP ZAP DAST scan (Development, authenticated)\n"));
+        Assert.Equal("21", ReadTimeoutMinutes(workflow, "      - name: Run OWASP ZAP DAST scan (Development, authenticated)\n"));
         string scanStep = ReadStep(workflow, "Run OWASP ZAP DAST scan (Development, authenticated)");
-        Assert.Contains("timeout --kill-after=30s 12m docker run", scanStep, StringComparison.Ordinal);
+        Assert.Contains("timeout --kill-after=30s 20m docker run", scanStep, StringComparison.Ordinal);
         Assert.Contains("--name reference-zap-development", scanStep, StringComparison.Ordinal);
         Assert.Contains("--network host", scanStep, StringComparison.Ordinal);
         Assert.Contains("zap.sh -cmd -silent -host 127.0.0.1 -port 8090", scanStep, StringComparison.Ordinal);
@@ -342,6 +343,21 @@ public sealed partial class RepositoryControlsTests
             plan[firstRequest..],
             StringComparison.Ordinal);
 
+        // After the active scan and the reports, the plan proves the session again, so the scan cannot have lost it
+        // unnoticed.
+        int lastReport = plan.LastIndexOf("  - type: report\n", StringComparison.Ordinal);
+        int recheck = plan.LastIndexOf("  - type: requestor\n", StringComparison.Ordinal);
+        Assert.True(
+            plan.IndexOf("  - type: activeScan\n", StringComparison.Ordinal) < lastReport && lastReport < recheck,
+            "The session re-check must run after the active scan and the reports.");
+        Assert.EndsWith(
+            "      - url: http://localhost:8080/governance-explorer\n" +
+            "        name: authenticated-session-recheck\n" +
+            "        method: GET\n" +
+            "        responseCode: 200\n",
+            plan.ReplaceLineEndings("\n"),
+            StringComparison.Ordinal);
+
         // No session material, header injection, or sign-in in the plan: the session comes only from the environment.
         string[] planCode = [.. plan.Split('\n').Select(line => line.Trim()).Where(line => !line.StartsWith('#'))];
         Assert.DoesNotContain(planCode, line => line.StartsWith("headers:", StringComparison.Ordinal));
@@ -401,7 +417,8 @@ public sealed partial class RepositoryControlsTests
         string[] seedUrls = ReadPlanSeedUrls(plan);
         Assert.All(seedUrls, url => Assert.DoesNotContain(excluded, regex => regex.IsMatch(url)));
 
-        AssertPassiveLoopbackOnlyGetPlan(plan);
+        // 300 requests per 60 seconds on this host: one request at a time, at most four per second.
+        AssertBoundedLoopbackOnlyGetPlan(plan, "reference-development-loopback", "250");
     }
 
     /// <summary>
@@ -525,11 +542,11 @@ public sealed partial class RepositoryControlsTests
         Assert.Contains("https://github.com/AsiBackbone/ReferenceApplication/actions/runs/46195358284", documentation, StringComparison.Ordinal);
     }
 
-    private static void AssertPassiveLoopbackOnlyGetPlan(string plan)
+    private static void AssertBoundedLoopbackOnlyGetPlan(string plan, string context, string delayInMs)
     {
         Assert.Contains("postForm: false", plan, StringComparison.Ordinal);
         Assert.Contains("scanOnlyInScope: true", plan, StringComparison.Ordinal);
-        Assert.DoesNotContain("activeScan", plan, StringComparison.Ordinal);
+        AssertBoundedActiveScan(plan, context, delayInMs);
 
         // Every URL ZAP requests directly (context URLs, the spider seed, and requestor seeds) is on the loopback origin,
         // so no seed can contact the identity provider or any other host, with or without a path. Encoded parameter
@@ -546,6 +563,57 @@ public sealed partial class RepositoryControlsTests
         string[] methods = [.. planLines.Where(line => line.StartsWith("method:", StringComparison.Ordinal))];
         Assert.NotEmpty(methods);
         Assert.All(methods, method => Assert.Equal("method: GET", method));
+    }
+
+    /// <summary>
+    /// The active scan (#194) runs once, after discovery and passive analysis and before the export and reports, behind a
+    /// delay that lets the discovery requests' rate-limit window expire. It is bound to the plan's loopback context,
+    /// time-bounded, single-threaded and throttled, and its policy is an allowlist: every rule is off unless listed, and
+    /// no out-of-band, remote-inclusion, state-changing-method, persistent, or time-based rule is listed.
+    /// </summary>
+    private static void AssertBoundedActiveScan(string plan, string context, string delayInMs)
+    {
+        Assert.Single(plan.Split('\n'), line => line.TrimEnd() == "  - type: activeScan");
+        int passiveWait = plan.IndexOf("  - type: passiveScan-wait\n", StringComparison.Ordinal);
+        int delay = plan.IndexOf("  - type: delay\n", StringComparison.Ordinal);
+        int activeScan = plan.IndexOf("  - type: activeScan\n", StringComparison.Ordinal);
+        int export = plan.IndexOf("  - type: export\n", StringComparison.Ordinal);
+        int report = plan.IndexOf("  - type: report\n", StringComparison.Ordinal);
+        Assert.True(
+            passiveWait >= 0 && passiveWait < delay && delay < activeScan && activeScan < export && export < report,
+            "The active scan must follow discovery, passive analysis and the rate-limit delay, and precede the export and reports.");
+        Assert.Contains("  - type: delay\n    parameters:\n      time: \"01:05\"", plan, StringComparison.Ordinal);
+
+        string job = plan[activeScan..export];
+        Assert.Contains($"      context: {context}\n", job, StringComparison.Ordinal);
+        Assert.Contains("      maxScanDurationInMins: 6\n", job, StringComparison.Ordinal);
+        Assert.Contains("      maxRuleDurationInMins: 2\n", job, StringComparison.Ordinal);
+        Assert.Contains("      threadPerHost: 1\n", job, StringComparison.Ordinal);
+        Assert.Contains($"      delayInMs: {delayInMs}\n", job, StringComparison.Ordinal);
+        Assert.Contains("      addQueryParam: false\n", job, StringComparison.Ordinal);
+        Assert.Contains("      handleAntiCSRFTokens: false\n", job, StringComparison.Ordinal);
+        Assert.Contains("      scanHeadersAllRequests: false\n", job, StringComparison.Ordinal);
+        Assert.Contains("      defaultThreshold: off\n", job, StringComparison.Ordinal);
+        string[] jobCode = [.. job.Split('\n').Select(line => line.Trim()).Where(line => !line.StartsWith('#'))];
+        Assert.DoesNotContain(jobCode, line => line.StartsWith("policy:", StringComparison.Ordinal));
+        Assert.DoesNotContain(jobCode, line => line.StartsWith("url:", StringComparison.Ordinal));
+        Assert.DoesNotContain(jobCode, line => line.StartsWith("alertTags:", StringComparison.Ordinal));
+        Assert.DoesNotContain(jobCode, line => line.StartsWith("strength:", StringComparison.Ordinal));
+        Assert.All(
+            jobCode.Where(line => line.StartsWith("threshold:", StringComparison.Ordinal)),
+            line => Assert.Equal("threshold: medium", line));
+
+        int[] expectedRules = [0, 6, 10045, 20019, 30001, 30002, 40003, 40008, 40009, 40012, 40018, 40028, 40029, 40032, 40034, 90019, 90020, 90024, 90025, 90035];
+        int[] rules = [.. jobCode
+            .Where(line => line.StartsWith("- id:", StringComparison.Ordinal))
+            .Select(line => int.Parse(line[5..].Trim(), CultureInfo.InvariantCulture))];
+        Assert.Equal(expectedRules, rules);
+
+        // Rules that must never be enabled: remote file inclusion and out-of-band callbacks, which make the target or ZAP
+        // contact an external service; persistent XSS, which stores payloads; state-changing HTTP methods and
+        // GET-for-POST; and time-based or blind variants.
+        int[] forbiddenRules = [7, 10058, 40014, 40016, 40017, 40019, 40020, 40021, 40022, 40024, 40027, 40031, 40043, 40046, 40047, 90023, 90028, 90036, 90037];
+        Assert.Empty(rules.Intersect(forbiddenRules));
     }
 
     private static string[] ReadPlanExclusions(string plan)

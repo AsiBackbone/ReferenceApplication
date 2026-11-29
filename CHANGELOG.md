@@ -41,6 +41,13 @@ which the `ncat-v<version>` tags record.
   secrets and session. The summary self-test keeps the regression's real alerts as a fixture, and a
   repository-controls test checks that no scanned host overrides the security headers. The scans stay report-only.
   The documentation records the runs and how to repeat the regression (#194).
+* A time-bounded active OWASP ZAP scan of both disposable CI hosts, now that the passive rollout has proven the targets
+  and exclusions. After discovery and passive analysis, each plan waits for the rate-limit window to expire and runs an
+  active scan bound to its loopback context, capped at 6 minutes (2 per rule), one request at a time, and throttled
+  below each host's rate limit. The policy is an allowlist of injection, traversal, redirect, and information-leak
+  rules; out-of-band rules that would contact an external callback service, remote file inclusion, state-changing
+  methods, persistent XSS, and time-based variants stay off. The alert gate, scope guard, canary, and session-leak
+  check apply to the combined results. The scan steps' bound rises to 20 minutes and the job's to 70 (#194).
 
 ### Changed
 
