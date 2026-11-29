@@ -601,6 +601,8 @@ public sealed partial class RepositoryControlsTests
         Assert.Contains("      handleAntiCSRFTokens: false\n", job, StringComparison.Ordinal);
         Assert.Contains("      scanHeadersAllRequests: false\n", job, StringComparison.Ordinal);
         Assert.Contains("      injectPluginIdInHeader: true\n", job, StringComparison.Ordinal);
+        // 0 = no cap, so the reports and the alert gate see every active-scan instance.
+        Assert.Contains("      maxAlertsPerRule: 0\n", job, StringComparison.Ordinal);
         Assert.Contains("      defaultStrength: low\n", job, StringComparison.Ordinal);
         // Quoted, because ZAP reads plans as YAML 1.1, where an unquoted off is the boolean false.
         Assert.Contains("      defaultThreshold: \"off\"", job, StringComparison.Ordinal);
