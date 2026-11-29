@@ -179,7 +179,7 @@ The plans use the ZAP Automation Framework and run the same jobs:
 | `requestor` | Development: first the authentication check (`/governance-explorer` must answer `200`), then the passive-scan canary and the read-only seeds above. Production-shaped: the passive-scan canary, then health probes, public API routes (including the deprecated `v0.9` version), the challenged `/governance-explorer`, and error paths: an unknown route, a direct request for the error page, and a non-local `returnUrl` that the login page rejects with `400` | - |
 | `spider` | Starts at `/governance-explorer` (Development) or `/` (Production-shaped) and discovers linked pages with GET requests. Forms are parsed but never submitted | 3 minutes, depth 5 |
 | `passiveScan-wait` | Waits for passive analysis to finish | 3 minutes |
-| `delay` | Lets the discovery requests' rate-limit window expire before the active scan | 65 seconds |
+| `delay` | Lets the discovery requests' rate-limit window expire before the active scan. Development runs it again before the final session re-check | 65 seconds each |
 | `activeScan` | Attacks the in-context URLs recorded above with the allowlisted rules below. See [Active scan](#active-scan) | 6 minutes, 2 per rule |
 | `export` | Writes every URL in the session to `<plan>-urls.txt` for the scope guard | - |
 | `report` | Writes `<plan>-report.json` and `.html` | - |
@@ -254,9 +254,9 @@ gate. Each plan then runs one bounded active scan, as issue #194 allows once tho
   an unrecognised rule ID. Enabling one is a
   reviewed change to the plan, the test, and this table.
 * **Session.** In Development, every attack request carries the same session as the rest of the plan. After the
-  reports are written and a second 65-second delay lets the rate-limit window expire, a last requestor job checks again that `/governance-explorer` answers `200`. A lost or expired
-  session is a plan warning, which fails the job, so an active scan that ran as anonymous cannot pass unnoticed. The
-  reports are kept for triage.
+  reports are written and a second 65-second delay lets the rate-limit window expire, a last requestor job checks
+  again that `/governance-explorer` answers `200`. A lost or expired session is a plan warning, which fails the job, so
+  an active scan that ran as anonymous cannot pass unnoticed. The reports are kept for triage.
 * **Results.** Active-scan alerts join the same report, so the scope guard, the canary, the session-leak check, the
   baseline dispositions, and the Medium and High [alert gate](#alert-gate) apply to them unchanged. A rule or scan that
   reaches its time bound stops early without failing the job; the report covers what was scanned.
