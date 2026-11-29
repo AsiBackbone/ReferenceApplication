@@ -273,11 +273,12 @@ $htmlTextElementPattern = '<(?<textname>style|textarea|title|xmp|iframe|noembed|
 $htmlAttributePattern = '(?<name>[^\s"''>/=]+)(?:\s*=\s*(?:"(?<value>[^"]*)"|''(?<value>[^'']*)''|(?<value>[^\s"''=<>`]+)))?'
 $regexIgnoreCase = [Text.RegularExpressions.RegexOptions]::IgnoreCase
 
-# Comments, script elements, text elements and other tags are read in one left-to-right pass, as a browser does:
-# whichever starts first wins. A comment hides a script or tag inside it; comment-like text inside a script body, a
-# text element such as <textarea> or <style>, or a quoted attribute value is just text, so it cannot swallow the rest
-# of the page.
-$htmlRawTextPattern = "(?<comment>$htmlCommentPattern)|(?<script>$htmlScriptPattern)|(?<text>$htmlTextElementPattern)|(?<tag>$htmlTagPattern)"
+# Comments, script elements, text elements, other start tags and end tags are read in one left-to-right pass, as a
+# browser does: whichever starts first wins. A comment hides a script or tag inside it; comment-like text inside a
+# script body, a text element such as <textarea> or <style>, or a quoted attribute value is just text, so it cannot
+# swallow the rest of the page. End tags are tokens so the placement check can tell where <head> ends.
+$htmlEndTagPattern = '</(?<endname>[A-Za-z][A-Za-z0-9:-]*)[^>]*>'
+$htmlRawTextPattern = "(?<comment>$htmlCommentPattern)|(?<script>$htmlScriptPattern)|(?<text>$htmlTextElementPattern)|(?<tag>$htmlTagPattern)|(?<endtag>$htmlEndTagPattern)"
 
 function Remove-HtmlComments {
     param([string]$Content)
@@ -314,7 +315,7 @@ function Get-HtmlTags {
 
     $tags = [System.Collections.Generic.List[object]]::new()
     foreach ($match in [regex]::Matches($Content, $htmlRawTextPattern, $regexIgnoreCase)) {
-        if ($match.Groups['comment'].Success) {
+        if ($match.Groups['comment'].Success -or $match.Groups['endtag'].Success) {
             continue
         }
 
@@ -345,14 +346,33 @@ function Test-ContentSecurityPolicyPlacement {
     $policyCount = 0
     $firstResource = $null
     $previousToken = $null
+    $headOpen = $false
+    $headClosed = $false
+    $policyInHead = $false
     foreach ($token in [regex]::Matches($Content, $htmlRawTextPattern, $regexIgnoreCase)) {
         if ($token.Groups['comment'].Success) {
+            continue
+        }
+
+        if ($token.Groups['endtag'].Success) {
+            if ($token.Groups['endname'].Value -ieq 'head') {
+                $headClosed = $true
+            }
+
+            $previousToken = $token
             continue
         }
 
         $tokenName = if ($token.Groups['script'].Success) { 'script' }
             elseif ($token.Groups['text'].Success) { $token.Groups['textname'].Value.ToLowerInvariant() }
             else { $token.Groups['name'].Value.ToLowerInvariant() }
+
+        if ($tokenName -eq 'head' -and -not $headClosed) {
+            $headOpen = $true
+        }
+        elseif ($tokenName -eq 'body') {
+            $headClosed = $true
+        }
 
         if ($null -eq $firstResource -and $tokenName -in @('script', 'style', 'link')) {
             $firstResource = $token
@@ -365,6 +385,7 @@ function Test-ContentSecurityPolicyPlacement {
                 if ($null -eq $policyToken) {
                     $policyToken = $token
                     $tokenBeforePolicy = $previousToken
+                    $policyInHead = $headOpen -and -not $headClosed
                 }
             }
         }
@@ -397,6 +418,11 @@ function Test-ContentSecurityPolicyPlacement {
     if ($null -ne $firstResource -and $firstResource.Index -lt $policyToken.Index) {
         $Errors.Add("$Name must place the Content Security Policy element before the first <script, <style or <link.")
     }
+
+    # Browsers ignore a Content-Security-Policy meta element outside <head>.
+    if (-not $policyInHead) {
+        $Errors.Add("$Name must place the Content Security Policy element inside <head>, before </head> or <body>.")
+    }
 }
 
 function Get-InlineScriptHash {
@@ -410,7 +436,9 @@ function Get-InlineScriptHash {
 function Test-SameOriginScriptSource {
     param([string]$Source)
 
-    $trimmed = $Source.Trim()
+    # The URL parser drops leading and trailing C0 controls and spaces and removes tabs and newlines, so a decoded
+    # "&#x1f;https://..." still loads from that host. Remove them all before classifying the source.
+    $trimmed = [regex]::Replace($Source, '[\x00-\x20]', '')
     if ($trimmed.StartsWith('https://asibackbone.github.io/', [StringComparison]::OrdinalIgnoreCase)) {
         return $true
     }
@@ -501,8 +529,17 @@ function Test-InlineScriptHashes {
 function Test-BuiltThemeScript {
     param([string]$Content, [System.Collections.Generic.List[string]]$Errors)
 
-    $themeScript = [regex]::Match($Content, '<script>(?<body>[^<]*' + [regex]::Escape($themeScriptMarker) + '[^<]*)</script>')
-    if (-not $themeScript.Success) {
+    # Taken from the tokenizer's real script elements, so a copy in a comment or a <textarea> does not count.
+    $themeScript = $null
+    foreach ($token in [regex]::Matches($Content, $htmlRawTextPattern, $regexIgnoreCase)) {
+        if ($token.Groups['script'].Success -and $token.Groups['attributes'].Value.Trim().Length -eq 0 -and
+            $token.Groups['body'].Value.Contains($themeScriptMarker, [StringComparison]::Ordinal)) {
+            $themeScript = $token
+            break
+        }
+    }
+
+    if ($null -eq $themeScript) {
         $Errors.Add('built index.html does not render the DocFX inline theme script.')
         return
     }
@@ -688,7 +725,7 @@ function Invoke-SelfTest {
     ) + $requiredBuiltSectionIds + $requiredAuthorityContent + $designPhilosophyStatement + '</main>') -join "`n"
     $validDocFx = (@('"template": [ "default", "modern", "templates" ],') + $requiredDocFxMetadata) -join ",`n"
     $validFrontMatter = "---`ntitle: `"NCAT Baseline and AsiBackbone Integration`"`ndescription: A concise homepage description.`n_disableAffix: true`n_disableToc: true`n---`n`n# Home"
-    $validLayout = (@('{{!This file is based on the DocFX modern template v2.81.0.}}', '<meta charset="utf-8">', "    $contentSecurityPolicyElement") + $requiredLayoutContent) -join "`n"
+    $validLayout = (@('{{!This file is based on the DocFX modern template v2.81.0.}}', '<head>', '<meta charset="utf-8">', "    $contentSecurityPolicyElement") + $requiredLayoutContent) -join "`n"
     $policyAfterLink = $validLayout.Replace("<meta charset=`"utf-8`">`n    $contentSecurityPolicyElement", '<meta charset="utf-8">').Replace('<link rel="canonical" href="{{_canonicalUrl}}">{{/_canonicalUrl}}', "<link rel=`"canonical`" href=`"{{_canonicalUrl}}`">{{/_canonicalUrl}}`n$contentSecurityPolicyElement")
     $reorderedPolicy = $validLayout.Replace("object-src 'none'; base-uri 'self'", "base-uri 'self'; object-src 'none'")
 
@@ -819,6 +856,13 @@ function Invoke-SelfTest {
         @{ Name = 'built page with comment opener in a title before a second policy'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace('<title>Page</title>', "<title>a <!-- b</title>`n<meta http-equiv=`"Content-Security-Policy`" content=`"default-src *`">") 'page' $e }; Pass = $false }
         @{ Name = 'built page with script markup as textarea text'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('<main>', '<main><textarea><script>alert(1)</script></textarea>') 'page' $e }; Pass = $true }
         @{ Name = 'built page with event handler on a textarea'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('<main>', '<main><textarea onfocus="x()">text</textarea>') 'page' $e }; Pass = $false }
+        @{ Name = 'built page with charset and policy in the body'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace("<meta charset=`"utf-8`">`n$contentSecurityPolicyElement`n", '').Replace('<body><main>', "<body><meta charset=`"utf-8`">`n$contentSecurityPolicyElement`n<main>") 'page' $e }; Pass = $false }
+        @{ Name = 'built page with charset and policy after the head end tag'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace("<head>`n<meta charset=`"utf-8`">`n$contentSecurityPolicyElement", "<head></head>`n<meta charset=`"utf-8`">`n$contentSecurityPolicyElement") 'page' $e }; Pass = $false }
+        @{ Name = 'built page without a head element'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace("<head>`n", '').Replace('</head>', '') 'page' $e }; Pass = $false }
+        @{ Name = 'built page with a control-prefixed third-party script'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('</head>', "<script src=`"&#x1f;https://cdn.example.com/x.js`"></script>`n</head>") 'page' $e }; Pass = $false }
+        @{ Name = 'built page with a tab-split protocol-relative script'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('</head>', "<script src=`"/`t/cdn.example.com/x.js`"></script>`n</head>") 'page' $e }; Pass = $false }
+        @{ Name = 'built theme script only inside a comment'; Check = { param($e) Test-BuiltThemeScript $validPolicyPage.Replace("<script>$themeScriptBody</script>", "<!-- <script>$themeScriptBody</script> -->") $e }; Pass = $false }
+        @{ Name = 'built theme script only as textarea text'; Check = { param($e) Test-BuiltThemeScript $validPolicyPage.Replace("<script>$themeScriptBody</script>", '').Replace('<main>', "<main><textarea><script>$themeScriptBody</script></textarea>") $e }; Pass = $false }
         @{ Name = 'built page with an inert policy copy in a title and the real policy after a link'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace("<meta charset=`"utf-8`">`n$contentSecurityPolicyElement", "<title><meta charset=`"utf-8`">$contentSecurityPolicyElement</title>`n<meta charset=`"utf-8`">`n<link rel=`"stylesheet`" href=`"x.css`">`n$contentSecurityPolicyElement") 'page' $e }; Pass = $false }
         @{ Name = 'built page with an inert policy copy in a textarea only'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace($contentSecurityPolicyElement, "<textarea>$contentSecurityPolicyElement</textarea>") 'page' $e }; Pass = $false }
         @{ Name = 'built page with a comment between charset and policy'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace("<meta charset=`"utf-8`">`n$contentSecurityPolicyElement", "<meta charset=`"utf-8`"><!-- policy -->`n$contentSecurityPolicyElement") 'page' $e }; Pass = $true }
