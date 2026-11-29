@@ -1,8 +1,8 @@
 # OWASP ZAP Automation Framework plan for the signed-in Development ReferenceApplication host (#194, rollout stage 2).
 #
-# Authenticated, bounded discovery and passive analysis, with no active scan and no alert gate. The plan only produces
-# reports. The CI summary step (scripts/Write-ZapDastSummary.ps1) enforces the scope guard and the passive-scan canary;
-# alerts are report-only until the later rollout stages. See docs/dynamic-application-security-testing.md.
+# Authenticated, bounded discovery and passive analysis, with no active scan. The plan only produces reports. The CI
+# summary step (scripts/Write-ZapDastSummary.ps1) enforces the scope guard, the passive-scan canary, and the alert gate:
+# any unsuppressed Medium or High alert fails CI (rollout stage 5). See docs/dynamic-application-security-testing.md.
 #
 # Boundary: the only authorized target is the disposable Development Compose host that the CI container-smoke-test job
 # starts from docker-compose.yml in the same run, with the Development demo identity enabled and fresh Compose volumes.
@@ -151,11 +151,11 @@ jobs:
       template: traditional-json
       reportDir: /zap/wrk
       reportFile: reference-development-authenticated-report.json
-      reportTitle: ReferenceApplication - Development host, authenticated demo identity - ZAP baseline (report-only)
+      reportTitle: ReferenceApplication - Development host, authenticated demo identity - ZAP baseline
 
   - type: report
     parameters:
       template: traditional-html
       reportDir: /zap/wrk
       reportFile: reference-development-authenticated-report.html
-      reportTitle: ReferenceApplication - Development host, authenticated demo identity - ZAP baseline (report-only)
+      reportTitle: ReferenceApplication - Development host, authenticated demo identity - ZAP baseline

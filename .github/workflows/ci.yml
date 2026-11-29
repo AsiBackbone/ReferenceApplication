@@ -175,7 +175,7 @@ jobs:
           docker compose logs --no-color referenceapplication.web \
             | grep --fixed-strings 'Security posture: Development-only components are registered: demo identity'
 
-      # OWASP ZAP scan of the signed-in Development host (#194, rollout stage 2: report-only). The session comes from
+      # OWASP ZAP scan of the signed-in Development host (#194). The session comes from
       # the existing Development demo identity: one sign-in POST here, never from ZAP, with the administrator role and
       # without the consequential-execution capability. The cookie exists only on this disposable host, is masked, is
       # kept in $RUNNER_TEMP/development-session (removed below on every outcome), and is never committed or uploaded.
@@ -340,9 +340,10 @@ jobs:
           fi
           echo 'No report contains the session cookie.'
 
-      # Report-only: the scope guard and the passive-scan canary fail the job; alerts do not, until the later rollout
-      # stages add the alert gate. The reviewed baseline dispositions in .zap/alert-suppressions.json for this
-      # environment are applied, so the summary reports suppressed and unsuppressed instances separately.
+      # The scope guard, the passive-scan canary, and the alert gate (#194, rollout stage 5) fail the job. The gate fails
+      # on any Medium or High alert with an instance that the reviewed baseline dispositions in
+      # .zap/alert-suppressions.json for this environment do not cover; Low and Informational alerts are reported only.
+      # The summary reports suppressed and unsuppressed instances separately.
       - name: Summarize OWASP ZAP DAST results (Development, authenticated)
         if: always() && steps.zap-development.outcome != 'skipped'
         shell: pwsh
@@ -359,6 +360,7 @@ jobs:
                 -CanaryUrl 'http://localhost:8080/governance-explorer?password=zap-passive-canary' `
                 -SuppressionsPath './.zap/alert-suppressions.json' `
                 -Environment 'development-authenticated' `
+                -FailOnRisk 'Medium' `
                 -SummaryPath $summaryFile
           }
           finally {
@@ -449,7 +451,7 @@ jobs:
             esac
           done
 
-      # OWASP ZAP scan of the Production-shaped host (#194, rollout stage 1: report-only). Unauthenticated spider and
+      # OWASP ZAP scan of the Production-shaped host (#194). Unauthenticated spider and
       # passive analysis on loopback only. See docs/dynamic-application-security-testing.md for scope and limits.
       - name: Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)
         id: zap-production
@@ -488,9 +490,10 @@ jobs:
             *) echo "::error title=OWASP ZAP::The automation plan failed with exit code $exit_code."; exit 1 ;;
           esac
 
-      # Report-only: the scope guard and the passive-scan canary fail the job; alerts do not, until the later rollout
-      # stages add the alert gate. The reviewed baseline dispositions in .zap/alert-suppressions.json for this
-      # environment are applied, so the summary reports suppressed and unsuppressed instances separately.
+      # The scope guard, the passive-scan canary, and the alert gate (#194, rollout stage 5) fail the job. The gate fails
+      # on any Medium or High alert with an instance that the reviewed baseline dispositions in
+      # .zap/alert-suppressions.json for this environment do not cover; Low and Informational alerts are reported only.
+      # The summary reports suppressed and unsuppressed instances separately.
       - name: Summarize OWASP ZAP DAST results (Production-shaped, unauthenticated)
         if: always() && steps.zap-production.outcome != 'skipped'
         shell: pwsh
@@ -507,6 +510,7 @@ jobs:
                 -CanaryUrl 'http://localhost:8080/Account/Login?password=zap-passive-canary' `
                 -SuppressionsPath './.zap/alert-suppressions.json' `
                 -Environment 'production-unauthenticated' `
+                -FailOnRisk 'Medium' `
                 -SummaryPath $summaryFile
           }
           finally {
