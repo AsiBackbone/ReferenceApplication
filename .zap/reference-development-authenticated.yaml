@@ -144,8 +144,9 @@ jobs:
   # only the in-context URLs that the requestor and spider above already recorded, all GET requests on this origin;
   # every excluded route stays excluded. The scan's own request redirections are followed only inside its scope.
   #
-  # The Development host allows 300 requests per fixed 60-second window, so the scan first lets the discovery window
-  # expire and then sends one request at a time, at most four per second. The session is the one handed to ZAP for
+  # The Development host allows 60 requests per fixed 60-second window (appsettings.json sets it for every
+  # environment), so the scan first lets the discovery window expire and then sends one request at a time, at most one
+  # every 1.1 seconds. The session is the one handed to ZAP for
   # every request; the excluded sign-in and sign-out routes mean the scan can neither renew nor end it.
   - type: delay
     parameters:
@@ -156,7 +157,7 @@ jobs:
       maxScanDurationInMins: 6
       maxRuleDurationInMins: 2
       threadPerHost: 1
-      delayInMs: 250
+      delayInMs: 1100
       addQueryParam: false
       handleAntiCSRFTokens: false
       scanHeadersAllRequests: false
@@ -252,7 +253,11 @@ jobs:
 
   # Authentication re-check, after the reports are written. The session must still answer 200 on the explorer, so the
   # active scan cannot have run as anonymous unnoticed. A different status is a warning, which fails the plan and the
-  # job; the reports above are kept for triage.
+  # job; the reports above are kept for triage. The delay first lets the active scan's rate-limit window expire, so the
+  # check is never answered with 429.
+  - type: delay
+    parameters:
+      time: "01:05"            # mm:ss
   - type: requestor
     requests:
       - url: http://localhost:8080/governance-explorer

@@ -351,10 +351,12 @@ public sealed partial class RepositoryControlsTests
         // After the active scan and the reports, the plan proves the session again, so the scan cannot have lost it
         // unnoticed.
         int lastReport = plan.LastIndexOf("  - type: report\n", StringComparison.Ordinal);
+        int recheckDelay = plan.LastIndexOf("  - type: delay\n", StringComparison.Ordinal);
         int recheck = plan.LastIndexOf("  - type: requestor\n", StringComparison.Ordinal);
         Assert.True(
-            plan.IndexOf("  - type: activeScan\n", StringComparison.Ordinal) < lastReport && lastReport < recheck,
-            "The session re-check must run after the active scan and the reports.");
+            plan.IndexOf("  - type: activeScan\n", StringComparison.Ordinal) < lastReport && lastReport < recheckDelay &&
+                recheckDelay < recheck,
+            "The session re-check must run after the active scan, the reports, and a rate-limit delay.");
         Assert.EndsWith(
             "      - url: http://localhost:8080/governance-explorer\n" +
             "        name: authenticated-session-recheck\n" +
@@ -422,8 +424,8 @@ public sealed partial class RepositoryControlsTests
         string[] seedUrls = ReadPlanSeedUrls(plan);
         Assert.All(seedUrls, url => Assert.DoesNotContain(excluded, regex => regex.IsMatch(url)));
 
-        // 300 requests per 60 seconds on this host: one request at a time, at most four per second.
-        AssertBoundedLoopbackOnlyGetPlan(plan, "reference-development-loopback", "250");
+        // 60 requests per 60 seconds on this host too: one request at a time, at most one every 1.1 seconds.
+        AssertBoundedLoopbackOnlyGetPlan(plan, "reference-development-loopback", "1100");
     }
 
     /// <summary>

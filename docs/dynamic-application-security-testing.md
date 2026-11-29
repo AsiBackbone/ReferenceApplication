@@ -195,10 +195,11 @@ active scan cannot pass as a plan warning on the Production-shaped host.
 The Production-shaped scan and its posture assertions share one rate-limit partition (60 requests in a fixed
 60-second window). A separate step, bounded at 2 minutes, therefore waits 60 seconds before the posture assertions, so
 they are never answered with `429`. The wait is outside the scan step, so it never counts against the scan's bound. The
-Development host allows 300 requests per 60 seconds and is removed straight after its scan, so it needs no wait. Within
-each plan, the `delay` job lets the discovery window expire, and the active scan's throttle keeps it below the host's
-limit (see [Active scan](#active-scan)). Some discovery requests may still be answered with `429`; that is the host's
-documented rate limiting, and the reports show it.
+Development host has the same limit, because `appsettings.json` sets it for every environment, but it is removed
+straight after its scan, so it needs no wait. Within each plan, the `delay` job lets the discovery window expire, and
+the active scan's throttle keeps it below the host's limit (see [Active scan](#active-scan)). The requestor and spider
+are not throttled, so some discovery requests are answered with `429`; that is the host's documented rate limiting, and
+the reports show it.
 
 ### Active scan
 
@@ -212,8 +213,10 @@ gate. Each plan then runs one bounded active scan, as issue #194 allows once tho
   and replays form tokens. Redirections the scanner follows are checked against the scan's scope, and any outside it
   are skipped.
 * **Bounds.** At most 6 minutes in total and 2 minutes per rule, at low attack strength, with one thread. The
-  Production-shaped host is limited to 60 requests per 60 seconds, so its scan sends at most one request every 1.1
-  seconds. The Development host allows 300, so its scan sends at most four per second. Every attack request carries
+  hosts are limited to 60 requests per 60 seconds, so each scan sends at most one request every 1.1 seconds. The first
+  run throttled the Development scan to four per second on the belief that Development allowed 300. About three in four
+  of its requests were answered with `429`, and rule 40018 reported a false SQL injection on a parameter the explorer
+  ignores, because a rate-limited comparison response differed from the original. Every attack request carries
   ZAP's `X-ZAP-Scan-ID` header with the rule ID, so the host's logs can attribute it.
 * **Rules.** The policy is an allowlist: every rule is off unless it is listed in the plan, at a medium alert threshold.
   `RepositoryControlsTests` pins the list, and it is the same in both plans:
@@ -251,7 +254,7 @@ gate. Each plan then runs one bounded active scan, as issue #194 allows once tho
   an unrecognised rule ID. Enabling one is a
   reviewed change to the plan, the test, and this table.
 * **Session.** In Development, every attack request carries the same session as the rest of the plan. After the
-  reports are written, a last requestor job checks again that `/governance-explorer` answers `200`. A lost or expired
+  reports are written and a second 65-second delay lets the rate-limit window expire, a last requestor job checks again that `/governance-explorer` answers `200`. A lost or expired
   session is a plan warning, which fails the job, so an active scan that ran as anonymous cannot pass unnoticed. The
   reports are kept for triage.
 * **Results.** Active-scan alerts join the same report, so the scope guard, the canary, the session-leak check, the
