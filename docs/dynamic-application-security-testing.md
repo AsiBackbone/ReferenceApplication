@@ -485,7 +485,13 @@ the three stage 1 pull-request runs) is:
 | Development | 10024 Sensitive Information in URL | `/governance-explorer?…&password=zap-passive-canary…` | Scanner limitation: the spider copies the canary query into GET requests built from the explorer's script-driven forms, which the explorer ignores. Suppressed for the literal canary value only |
 | Development | 10027 Suspicious Comments | `/js/governance-explorer.js` | False positive on the word "query" in a code comment. Fixed by rewording the comment, not suppressed |
 
-All of these alerts are Informational. Neither scan raised a Low, Medium, or High alert.
+All of these alerts are Informational. Neither passive scan raised a Low, Medium, or High alert.
+
+The first active-scan run (46208045668) added one alert:
+
+| Scan | Rule | URL | Decision |
+|:---|:---|:---|:---|
+| Development | 6 Path Traversal (High, Low confidence) | `/Account/Login?returnUrl=%2FLogin` | Scanner limitation. The rule tried the URL's own file name as `returnUrl` on the seeded non-local return URL. `AccountController.Login` only validates `returnUrl` with `Url.IsLocalUrl`, answering `400` for the non-local seed and `200` for a local path, and never reads a file from it. The rule read that validation difference as file inclusion. Suppressed for that exact URL only |
 
 #### Adding or changing a disposition
 
