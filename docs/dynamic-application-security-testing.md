@@ -232,7 +232,6 @@ gate. Each plan then runs one bounded active scan, as issue #194 allows once tho
   | 90019 | Server Side Code Injection |
   | 90020 | Remote OS Command Injection |
   | 90024 | Generic Padding Oracle |
-  | 90025 | Expression Language Injection |
   | 90035 | Server Side Template Injection |
 
 * **Rules kept off,** and pinned off by the same test:
@@ -245,7 +244,9 @@ gate. Each plan then runs one bounded active scan, as issue #194 allows once tho
   | 40014, 40016, 40017 Persistent XSS | They store payloads and read them back |
   | 40019 to 40022, 40024, 40027 database-specific SQL injection, 90036, 90037 | Time-based or blind variants, which spend the time bound on sleeps |
 
-  Rules not listed in either table, such as backup-file and hidden-file discovery, are off as well. Enabling one is a
+  Rules not listed in either table, such as backup-file and hidden-file discovery, are off as well. Rule 90025
+  (Expression Language Injection) is not part of the pinned ZAP image, so it cannot be listed: the plan would stop on
+  an unrecognised rule ID. Enabling one is a
   reviewed change to the plan, the test, and this table.
 * **Session.** In Development, every attack request carries the same session as the rest of the plan. After the
   reports are written, a last requestor job checks again that `/governance-explorer` answers `200`. A lost or expired

@@ -607,7 +607,7 @@ public sealed partial class RepositoryControlsTests
             jobCode.Where(line => line.StartsWith("threshold:", StringComparison.Ordinal)),
             line => Assert.Equal("threshold: medium", line));
 
-        int[] expectedRules = [0, 6, 10045, 20019, 30001, 30002, 40003, 40008, 40009, 40012, 40018, 40028, 40029, 40032, 40034, 90019, 90020, 90024, 90025, 90035];
+        int[] expectedRules = [0, 6, 10045, 20019, 30001, 30002, 40003, 40008, 40009, 40012, 40018, 40028, 40029, 40032, 40034, 90019, 90020, 90024, 90035];
         int[] rules = [.. jobCode
             .Where(line => line.StartsWith("- id:", StringComparison.Ordinal))
             .Select(line => int.Parse(line[5..].Trim(), CultureInfo.InvariantCulture))];

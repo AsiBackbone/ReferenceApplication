@@ -207,9 +207,6 @@ jobs:
         - id: 90024
           name: Generic Padding Oracle
           threshold: medium
-        - id: 90025
-          name: Expression Language Injection
-          threshold: medium
         - id: 90035
           name: Server Side Template Injection
           threshold: medium
