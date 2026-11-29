@@ -1,6 +1,7 @@
 # OWASP ZAP Automation Framework plan for the Production-shaped ReferenceApplication host (#194, rollout stage 1).
 #
-# Unauthenticated, bounded discovery and passive analysis, with no active scan. The plan only produces reports. The CI
+# Unauthenticated, bounded discovery and passive analysis, then a time-bounded, rate-limited active scan with an
+# allowlisted rule set against the in-context loopback URLs only. The plan only produces reports. The CI
 # summary step (scripts/Write-ZapDastSummary.ps1) enforces the scope guard, the passive-scan canary, and the alert gate:
 # any unsuppressed Medium or High alert fails CI (rollout stage 5). See docs/dynamic-application-security-testing.md.
 #
@@ -122,6 +123,93 @@ jobs:
   - type: passiveScan-wait
     parameters:
       maxDuration: 3           # minutes
+
+  # Bounded active scan (#194, introduced after rollout stages 1-5 proved the target and the exclusions). It attacks
+  # only the in-context URLs that the requestor and spider above already recorded, all GET requests on this origin;
+  # every excluded route stays excluded. The scan's own request redirections are followed only inside its scope.
+  #
+  # The scan shares the host's rate-limit partition (60 requests per fixed 60-second window), so it first lets the
+  # discovery window expire and then sends one request at a time, at most one every 1.1 seconds.
+  - type: delay
+    parameters:
+      time: "01:05"            # mm:ss
+  - type: activeScan
+    parameters:
+      context: reference-production-loopback
+      maxScanDurationInMins: 6
+      maxRuleDurationInMins: 2
+      threadPerHost: 1
+      delayInMs: 1100
+      addQueryParam: false
+      handleAntiCSRFTokens: false
+      scanHeadersAllRequests: false
+      injectPluginIdInHeader: true
+      maxAlertsPerRule: 0
+    # Allowlist: every rule is off unless it is listed here. Only rules whose requests go to the scanned origin are
+    # listed. Out-of-band rules that make ZAP or the target contact an external callback service (Log4Shell, Text4Shell,
+    # SSRF, XXE, out-of-band XSS), remote file inclusion, rules that send state-changing methods, persistent XSS, and
+    # time-based or database-specific injection variants stay off. See docs/dynamic-application-security-testing.md.
+    policyDefinition:
+      defaultStrength: low
+      defaultThreshold: "off"        # quoted: unquoted off is the YAML 1.1 boolean false
+      rules:
+        - id: 0
+          name: Directory Browsing
+          threshold: medium
+        - id: 6
+          name: Path Traversal
+          threshold: medium
+        - id: 10045
+          name: Source Code Disclosure - /WEB-INF Folder
+          threshold: medium
+        - id: 20019
+          name: External Redirect
+          threshold: medium
+        - id: 30001
+          name: Buffer Overflow
+          threshold: medium
+        - id: 30002
+          name: Format String Error
+          threshold: medium
+        - id: 40003
+          name: CRLF Injection
+          threshold: medium
+        - id: 40008
+          name: Parameter Tampering
+          threshold: medium
+        - id: 40009
+          name: Server Side Include
+          threshold: medium
+        - id: 40012
+          name: Cross Site Scripting (Reflected)
+          threshold: medium
+        - id: 40018
+          name: SQL Injection
+          threshold: medium
+        - id: 40028
+          name: ELMAH Information Leak
+          threshold: medium
+        - id: 40029
+          name: Trace.axd Information Leak
+          threshold: medium
+        - id: 40032
+          name: .htaccess Information Leak
+          threshold: medium
+        - id: 40034
+          name: .env Information Leak
+          threshold: medium
+        - id: 90019
+          name: Server Side Code Injection
+          threshold: medium
+        - id: 90020
+          name: Remote OS Command Injection
+          threshold: medium
+        - id: 90024
+          name: Generic Padding Oracle
+          threshold: medium
+        - id: 90035
+          name: Server Side Template Injection
+          threshold: medium
 
   # Every URL in the session, in or out of scope, as a plain list. The CI scope guard uses it to prove that only the
   # loopback origin was requested.

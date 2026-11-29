@@ -1,6 +1,7 @@
 # OWASP ZAP Automation Framework plan for the signed-in Development ReferenceApplication host (#194, rollout stage 2).
 #
-# Authenticated, bounded discovery and passive analysis, with no active scan. The plan only produces reports. The CI
+# Authenticated, bounded discovery and passive analysis, then a time-bounded, rate-limited active scan with an
+# allowlisted rule set against the in-context loopback URLs only. The plan only produces reports. The CI
 # summary step (scripts/Write-ZapDastSummary.ps1) enforces the scope guard, the passive-scan canary, and the alert gate:
 # any unsuppressed Medium or High alert fails CI (rollout stage 5). See docs/dynamic-application-security-testing.md.
 #
@@ -12,7 +13,8 @@
 # /Account/DemoSignIn with the administrator role and without the consequential-execution capability), verifies the
 # session with curl, and hands ZAP only the resulting cookie, through ZAP's ZAP_AUTH_HEADER, ZAP_AUTH_HEADER_VALUE, and
 # ZAP_AUTH_HEADER_SITE environment variables. No credential, cookie, or token is stored in this plan. ZAP itself never
-# signs in, never signs out, and sends GET requests only.
+# signs in, never signs out, and sends GET requests only: the active scan attacks the recorded GET requests with their
+# own method.
 #
 # Fail-closed authentication: the first requestor request must answer 200 on /governance-explorer, which redirects an
 # anonymous request to /Account/Login. A different status is a plan warning, and failOnWarning stops the plan before
@@ -138,6 +140,95 @@ jobs:
     parameters:
       maxDuration: 3           # minutes
 
+  # Bounded active scan (#194, introduced after rollout stages 1-5 proved the target and the exclusions). It attacks
+  # only the in-context URLs that the requestor and spider above already recorded, all GET requests on this origin;
+  # every excluded route stays excluded. The scan's own request redirections are followed only inside its scope.
+  #
+  # The Development host allows 60 requests per fixed 60-second window (appsettings.json sets it for every
+  # environment), so the scan first lets the discovery window expire and then sends one request at a time, at most one
+  # every 1.1 seconds. The session is the one handed to ZAP for
+  # every request; the excluded sign-in and sign-out routes mean the scan can neither renew nor end it.
+  - type: delay
+    parameters:
+      time: "01:05"            # mm:ss
+  - type: activeScan
+    parameters:
+      context: reference-development-loopback
+      maxScanDurationInMins: 6
+      maxRuleDurationInMins: 2
+      threadPerHost: 1
+      delayInMs: 1100
+      addQueryParam: false
+      handleAntiCSRFTokens: false
+      scanHeadersAllRequests: false
+      injectPluginIdInHeader: true
+      maxAlertsPerRule: 0
+    # Allowlist: every rule is off unless it is listed here. Only rules whose requests go to the scanned origin are
+    # listed. Out-of-band rules that make ZAP or the target contact an external callback service (Log4Shell, Text4Shell,
+    # SSRF, XXE, out-of-band XSS), remote file inclusion, rules that send state-changing methods, persistent XSS, and
+    # time-based or database-specific injection variants stay off. See docs/dynamic-application-security-testing.md.
+    policyDefinition:
+      defaultStrength: low
+      defaultThreshold: "off"        # quoted: unquoted off is the YAML 1.1 boolean false
+      rules:
+        - id: 0
+          name: Directory Browsing
+          threshold: medium
+        - id: 6
+          name: Path Traversal
+          threshold: medium
+        - id: 10045
+          name: Source Code Disclosure - /WEB-INF Folder
+          threshold: medium
+        - id: 20019
+          name: External Redirect
+          threshold: medium
+        - id: 30001
+          name: Buffer Overflow
+          threshold: medium
+        - id: 30002
+          name: Format String Error
+          threshold: medium
+        - id: 40003
+          name: CRLF Injection
+          threshold: medium
+        - id: 40008
+          name: Parameter Tampering
+          threshold: medium
+        - id: 40009
+          name: Server Side Include
+          threshold: medium
+        - id: 40012
+          name: Cross Site Scripting (Reflected)
+          threshold: medium
+        - id: 40018
+          name: SQL Injection
+          threshold: medium
+        - id: 40028
+          name: ELMAH Information Leak
+          threshold: medium
+        - id: 40029
+          name: Trace.axd Information Leak
+          threshold: medium
+        - id: 40032
+          name: .htaccess Information Leak
+          threshold: medium
+        - id: 40034
+          name: .env Information Leak
+          threshold: medium
+        - id: 90019
+          name: Server Side Code Injection
+          threshold: medium
+        - id: 90020
+          name: Remote OS Command Injection
+          threshold: medium
+        - id: 90024
+          name: Generic Padding Oracle
+          threshold: medium
+        - id: 90035
+          name: Server Side Template Injection
+          threshold: medium
+
   # Every URL in the session, in or out of scope, as a plain list. The CI scope guard uses it to prove that only the
   # loopback origin was requested.
   - type: export
@@ -159,3 +250,17 @@ jobs:
       reportDir: /zap/wrk
       reportFile: reference-development-authenticated-report.html
       reportTitle: ReferenceApplication - Development host, authenticated demo identity - ZAP baseline
+
+  # Authentication re-check, after the reports are written. The session must still answer 200 on the explorer, so the
+  # active scan cannot have run as anonymous unnoticed. A different status is a warning, which fails the plan and the
+  # job; the reports above are kept for triage. The delay first lets the active scan's rate-limit window expire, so the
+  # check is never answered with 429.
+  - type: delay
+    parameters:
+      time: "01:05"            # mm:ss
+  - type: requestor
+    requests:
+      - url: http://localhost:8080/governance-explorer
+        name: authenticated-session-recheck
+        method: GET
+        responseCode: 200
