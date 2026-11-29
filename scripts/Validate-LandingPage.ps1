@@ -439,12 +439,26 @@ function Test-SameOriginScriptSource {
     # The URL parser drops leading and trailing C0 controls and spaces and removes tabs and newlines, so a decoded
     # "&#x1f;https://..." still loads from that host. Remove them all before classifying the source.
     $trimmed = [regex]::Replace($Source, '[\x00-\x20]', '')
-    if ($trimmed.StartsWith('https://asibackbone.github.io/', [StringComparison]::OrdinalIgnoreCase)) {
+    if ($trimmed.Length -eq 0) {
+        return $false
+    }
+
+    # A relative path (no scheme, not protocol-relative) stays on the page's own origin.
+    $hasScheme = $trimmed -match '^[A-Za-z][A-Za-z0-9+.-]*:'
+    $protocolRelative = $trimmed -match '^[/\\]{2}'
+    if (-not $hasScheme -and -not $protocolRelative) {
         return $true
     }
 
-    # No scheme (javascript:, data:, https:) and not protocol-relative.
-    return $trimmed.Length -gt 0 -and $trimmed -notmatch '^[A-Za-z][A-Za-z0-9+.-]*:' -and $trimmed -notmatch '^[/\\]{2}'
+    # Otherwise compare the parsed origin, so a query-only path or an explicit :443 is accepted and userinfo such as
+    # "https://asibackbone.github.io@evil.example/" is not. Browsers treat '\' as '/' in http(s) URLs.
+    $absolute = if ($protocolRelative) { 'https:' + $trimmed } else { $trimmed }
+    $uri = $null
+    if (-not [Uri]::TryCreate($absolute.Replace('\', '/'), [UriKind]::Absolute, [ref]$uri)) {
+        return $false
+    }
+
+    return $uri.Scheme -eq 'https' -and $uri.Host -eq 'asibackbone.github.io' -and $uri.Port -eq 443 -and $uri.UserInfo.Length -eq 0
 }
 
 # The HTML standard's JavaScript MIME type essences. A script whose type is one of these, empty or absent runs as a
@@ -856,6 +870,13 @@ function Invoke-SelfTest {
         @{ Name = 'built page with comment opener in a title before a second policy'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace('<title>Page</title>', "<title>a <!-- b</title>`n<meta http-equiv=`"Content-Security-Policy`" content=`"default-src *`">") 'page' $e }; Pass = $false }
         @{ Name = 'built page with script markup as textarea text'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('<main>', '<main><textarea><script>alert(1)</script></textarea>') 'page' $e }; Pass = $true }
         @{ Name = 'built page with event handler on a textarea'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('<main>', '<main><textarea onfocus="x()">text</textarea>') 'page' $e }; Pass = $false }
+        @{ Name = 'built page with same-origin query-only script'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('</head>', "<script src=`"https://asibackbone.github.io?bundle=1`"></script>`n</head>") 'page' $e }; Pass = $true }
+        @{ Name = 'built page with same-origin script on explicit port 443'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('</head>', "<script src=`"https://ASIBACKBONE.github.io:443/AsiBackbone/public/x.js`"></script>`n</head>") 'page' $e }; Pass = $true }
+        @{ Name = 'built page with same-origin protocol-relative script'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('</head>', "<script src=`"//asibackbone.github.io/AsiBackbone/public/x.js`"></script>`n</head>") 'page' $e }; Pass = $true }
+        @{ Name = 'built page with userinfo-disguised third-party script'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('</head>', "<script src=`"https://asibackbone.github.io@evil.example/x.js`"></script>`n</head>") 'page' $e }; Pass = $false }
+        @{ Name = 'built page with lookalike-host script'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('</head>', "<script src=`"https://asibackbone.github.io.evil.example/x.js`"></script>`n</head>") 'page' $e }; Pass = $false }
+        @{ Name = 'built page with same-host script on another port'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('</head>', "<script src=`"https://asibackbone.github.io:8443/x.js`"></script>`n</head>") 'page' $e }; Pass = $false }
+        @{ Name = 'built page with same-host plain-http script'; Check = { param($e) Test-InlineScriptHashes $validPolicyPage.Replace('</head>', "<script src=`"http://asibackbone.github.io/x.js`"></script>`n</head>") 'page' $e }; Pass = $false }
         @{ Name = 'built page with charset and policy in the body'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace("<meta charset=`"utf-8`">`n$contentSecurityPolicyElement`n", '').Replace('<body><main>', "<body><meta charset=`"utf-8`">`n$contentSecurityPolicyElement`n<main>") 'page' $e }; Pass = $false }
         @{ Name = 'built page with charset and policy after the head end tag'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace("<head>`n<meta charset=`"utf-8`">`n$contentSecurityPolicyElement", "<head></head>`n<meta charset=`"utf-8`">`n$contentSecurityPolicyElement") 'page' $e }; Pass = $false }
         @{ Name = 'built page without a head element'; Check = { param($e) Test-ContentSecurityPolicyPlacement $validPolicyPage.Replace("<head>`n", '').Replace('</head>', '') 'page' $e }; Pass = $false }
