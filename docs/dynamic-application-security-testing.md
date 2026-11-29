@@ -492,11 +492,11 @@ the three stage 1 pull-request runs) is:
 
 All of these alerts are Informational. Neither passive scan raised a Low, Medium, or High alert.
 
-The first active-scan run (46208045668) added one alert:
+The first active-scan runs (46208045668 for Development, 46210502254 for the Production-shaped host) added one alert:
 
 | Scan | Rule | URL | Decision |
 |:---|:---|:---|:---|
-| Development | 6 Path Traversal (High, Low confidence) | `/Account/Login?returnUrl=%2FLogin` | Scanner limitation. The rule tried the URL's own file name as `returnUrl` on the seeded non-local return URL. `AccountController.Login` only validates `returnUrl` with `Url.IsLocalUrl`, answering `400` for the non-local seed and `200` for a local path, and never reads a file from it. The rule read that validation difference as file inclusion. Suppressed for that exact URL only |
+| Both | 6 Path Traversal (High, Low confidence) | `/Account/Login?returnUrl=%2FLogin` (Development), `/Account/Login?ReturnUrl=%2FLogin` (Production-shaped, from the challenge redirect) | Scanner limitation. The rule tried the URL's own file name as `returnUrl` on the seeded non-local return URL. `AccountController.Login` only validates `returnUrl` with `Url.IsLocalUrl`, answering `400` for the non-local seed and `200` for a local path, and never reads a file from it. The rule read that validation difference as file inclusion. Suppressed for each exact URL in its own scan only |
 
 #### Adding or changing a disposition
 

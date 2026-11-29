@@ -39,6 +39,16 @@
       "owner": "@cdcavell",
       "reviewBy": "2027-05-31",
       "reviewCondition": "Remove when the alert no longer appears. Re-review if Login, or anything else, starts using returnUrl for anything but local-redirect validation and the form value, or if rule 6 reports another URL or parameter."
+    },
+    {
+      "pluginId": "6",
+      "environment": "production-unauthenticated",
+      "urlPattern": "^http://localhost:8080/Account/Login\\?ReturnUrl=%2FLogin$",
+      "disposition": "scanner-limitation",
+      "rationale": "Active rule 6 (Path Traversal, Low confidence) tried the URL's own file name as ReturnUrl on the login page that the anonymous challenge redirects to, sending ReturnUrl=/Login. AccountController.Login binds the parameter case-insensitively and only checks it with Url.IsLocalUrl, answering 400 for a non-local value and 200 for a local path, and renders it HTML-encoded in the form; it never reads a file or path from it. Same false positive as the Development entry (run 46208045668). One instance on CI run 46210502254.",
+      "owner": "@cdcavell",
+      "reviewBy": "2027-05-31",
+      "reviewCondition": "Remove when the alert no longer appears. Re-review if Login, or anything else, starts using ReturnUrl for anything but local-redirect validation and the form value, or if rule 6 reports another URL or parameter."
     }
   ]
 }
