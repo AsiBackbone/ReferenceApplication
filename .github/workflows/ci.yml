@@ -275,7 +275,7 @@ jobs:
             "$ZAP_IMAGE" \
             zap.sh -cmd -silent -host 127.0.0.1 -port 8090 \
               -autorun /zap/plans/reference-development-authenticated.yaml \
-            || exit_code=$?
+            2>&1 | tee "$report_dir/zap-output.log" || exit_code=$?
           elapsed_seconds=$(( $(date +%s) - started_epoch ))
           echo "ZAP exited with code $exit_code after $elapsed_seconds seconds."
           echo "elapsed_seconds=$elapsed_seconds" >> "$GITHUB_OUTPUT"
@@ -287,6 +287,15 @@ jobs:
             124|137) echo "::error title=OWASP ZAP::The scan exceeded its 20 minute bound."; exit 1 ;;
             *) echo "::error title=OWASP ZAP::The automation plan failed with exit code $exit_code."; exit 1 ;;
           esac
+
+          # The active scan must have run to completion with the whole allowlist. A rule ID the image does not know is
+          # only a plan warning, which would otherwise let a skipped or partial active scan pass unnoticed.
+          if grep --quiet --fixed-strings 'Unrecognised active scan rule ID' "$report_dir/zap-output.log"; then
+            echo "::error title=OWASP ZAP::The active scan policy names a rule ID that the pinned image does not include."; exit 1
+          fi
+          if ! grep --quiet --extended-regexp '^Job activeScan finished' "$report_dir/zap-output.log"; then
+            echo "::error title=OWASP ZAP::The active scan did not run to completion."; exit 1
+          fi
 
       # The reports must never carry the session. This runs on every outcome of the scan, including a failure, a timeout,
       # or a cancellation that arrives after ZAP wrote its reports, and the upload below runs only when this check
@@ -480,7 +489,7 @@ jobs:
             "$ZAP_IMAGE" \
             zap.sh -cmd -silent -host 127.0.0.1 -port 8090 \
               -autorun /zap/plans/reference-production-unauthenticated.yaml \
-            || exit_code=$?
+            2>&1 | tee "$report_dir/zap-output.log" || exit_code=$?
           elapsed_seconds=$(( $(date +%s) - started_epoch ))
           echo "ZAP exited with code $exit_code after $elapsed_seconds seconds."
           echo "elapsed_seconds=$elapsed_seconds" >> "$GITHUB_OUTPUT"
@@ -491,6 +500,15 @@ jobs:
             124|137) echo "::error title=OWASP ZAP::The scan exceeded its 20 minute bound."; exit 1 ;;
             *) echo "::error title=OWASP ZAP::The automation plan failed with exit code $exit_code."; exit 1 ;;
           esac
+
+          # The active scan must have run to completion with the whole allowlist. A rule ID the image does not know is
+          # only a plan warning, which would otherwise let a skipped or partial active scan pass unnoticed.
+          if grep --quiet --fixed-strings 'Unrecognised active scan rule ID' "$report_dir/zap-output.log"; then
+            echo "::error title=OWASP ZAP::The active scan policy names a rule ID that the pinned image does not include."; exit 1
+          fi
+          if ! grep --quiet --extended-regexp '^Job activeScan finished' "$report_dir/zap-output.log"; then
+            echo "::error title=OWASP ZAP::The active scan did not run to completion."; exit 1
+          fi
 
       # The scope guard, the passive-scan canary, and the alert gate (#194, rollout stage 5) fail the job. The gate fails
       # on any Medium or High alert with an instance that the reviewed baseline dispositions in

@@ -192,6 +192,10 @@ public sealed partial class RepositoryControlsTests
         Assert.Contains("--network host", workflow, StringComparison.Ordinal);
         Assert.Contains("zap.sh -cmd -silent -host 127.0.0.1 -port 8090", workflow, StringComparison.Ordinal);
         Assert.Contains("-autorun /zap/plans/reference-production-unauthenticated.yaml", workflow, StringComparison.Ordinal);
+        // The scan fails unless the active scan ran to completion with the whole allowlist, even though this plan only
+        // warns on plan warnings.
+        string productionScanStep = ReadStep(workflow, "Run OWASP ZAP DAST scan (Production-shaped, unauthenticated)");
+        AssertActiveScanCompletionChecked(productionScanStep);
         Assert.Contains("if: always() && steps.zap-production.outcome != 'skipped'", workflow, StringComparison.Ordinal);
         Assert.Contains("-AllowedOrigin 'http://localhost:8080'", workflow, StringComparison.Ordinal);
         Assert.Contains("-CanaryUrl 'http://localhost:8080/Account/Login?password=zap-passive-canary'", workflow, StringComparison.Ordinal);
@@ -268,6 +272,7 @@ public sealed partial class RepositoryControlsTests
         Assert.Contains("--network host", scanStep, StringComparison.Ordinal);
         Assert.Contains("zap.sh -cmd -silent -host 127.0.0.1 -port 8090", scanStep, StringComparison.Ordinal);
         Assert.Contains("-autorun /zap/plans/reference-development-authenticated.yaml", scanStep, StringComparison.Ordinal);
+        AssertActiveScanCompletionChecked(scanStep);
 
         // The session: one demo sign-in with the administrator role and without the consequential capability, masked,
         // proven on the explorer, with the anonymous request challenged locally, and handed to ZAP by variable name for
@@ -618,6 +623,13 @@ public sealed partial class RepositoryControlsTests
         // GET-for-POST; and time-based or blind variants.
         int[] forbiddenRules = [7, 10058, 40014, 40016, 40017, 40019, 40020, 40021, 40022, 40024, 40027, 40031, 40043, 40046, 40047, 90023, 90028, 90036, 90037];
         Assert.Empty(rules.Intersect(forbiddenRules));
+    }
+
+    private static void AssertActiveScanCompletionChecked(string scanStep)
+    {
+        Assert.Contains("2>&1 | tee \"$report_dir/zap-output.log\" || exit_code=$?", scanStep, StringComparison.Ordinal);
+        Assert.Contains("grep --quiet --fixed-strings 'Unrecognised active scan rule ID' \"$report_dir/zap-output.log\"", scanStep, StringComparison.Ordinal);
+        Assert.Contains("if ! grep --quiet --extended-regexp '^Job activeScan finished' \"$report_dir/zap-output.log\"", scanStep, StringComparison.Ordinal);
     }
 
     private static string[] ReadPlanExclusions(string plan)

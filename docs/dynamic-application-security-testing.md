@@ -188,7 +188,9 @@ Each container run is bounded by `timeout 20m`, each scan step has a 21-minute `
 Development sign-in step has a 2-minute bound, and the job has a 70-minute bound. For the Production-shaped plan, ZAP
 exit code `2` (plan warnings) is reported as a workflow warning. The Development plan sets `failOnWarning: true`, so
 exit code `2` there means a warning, such as the authentication check, stopped the plan, and it fails the job. Any
-other non-zero exit code, including a timeout, fails the job.
+other non-zero exit code, including a timeout, fails the job. Each scan step also keeps ZAP's output as `zap-output.log` in the artifact,
+and fails the job unless the active scan ran to completion without an unrecognised rule ID, so a skipped or partial
+active scan cannot pass as a plan warning on the Production-shaped host.
 
 The Production-shaped scan and its posture assertions share one rate-limit partition (60 requests in a fixed
 60-second window). A separate step, bounded at 2 minutes, therefore waits 60 seconds before the posture assertions, so
