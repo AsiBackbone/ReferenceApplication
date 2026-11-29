@@ -151,7 +151,7 @@ jobs:
     # time-based or database-specific injection variants stay off. See docs/dynamic-application-security-testing.md.
     policyDefinition:
       defaultStrength: low
-      defaultThreshold: off
+      defaultThreshold: "off"        # quoted: unquoted off is the YAML 1.1 boolean false
       rules:
         - id: 0
           name: Directory Browsing

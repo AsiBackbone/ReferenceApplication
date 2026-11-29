@@ -593,7 +593,11 @@ public sealed partial class RepositoryControlsTests
         Assert.Contains("      addQueryParam: false\n", job, StringComparison.Ordinal);
         Assert.Contains("      handleAntiCSRFTokens: false\n", job, StringComparison.Ordinal);
         Assert.Contains("      scanHeadersAllRequests: false\n", job, StringComparison.Ordinal);
-        Assert.Contains("      defaultThreshold: off\n", job, StringComparison.Ordinal);
+        Assert.Contains("      injectPluginIdInHeader: true\n", job, StringComparison.Ordinal);
+        Assert.Contains("      defaultStrength: low\n", job, StringComparison.Ordinal);
+        // Quoted, because ZAP reads plans as YAML 1.1, where an unquoted off is the boolean false.
+        Assert.Contains("      defaultThreshold: \"off\"", job, StringComparison.Ordinal);
+        Assert.DoesNotContain("defaultThreshold: off", job, StringComparison.Ordinal);
         string[] jobCode = [.. job.Split('\n').Select(line => line.Trim()).Where(line => !line.StartsWith('#'))];
         Assert.DoesNotContain(jobCode, line => line.StartsWith("policy:", StringComparison.Ordinal));
         Assert.DoesNotContain(jobCode, line => line.StartsWith("url:", StringComparison.Ordinal));
