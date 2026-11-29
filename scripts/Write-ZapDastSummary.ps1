@@ -466,7 +466,7 @@ function ConvertTo-ZapDastMarkdown {
         [void]$builder.AppendLine('### OWASP ZAP DAST (report-only)')
     }
     [void]$builder.AppendLine()
-    [void]$builder.AppendLine("- Target: ``$Origin`` (package-generated application, loopback only)")
+    [void]$builder.AppendLine("- Target: ``$Origin`` (disposable ReferenceApplication CI host, loopback only)")
     if (-not [string]::IsNullOrWhiteSpace($Result.ZapVersion)) {
         [void]$builder.AppendLine("- ZAP version: $($Result.ZapVersion)")
     }
@@ -628,6 +628,7 @@ function Invoke-SelfTest {
     Assert-True ($clean.RequestedUrlCount -eq 2) 'Blank URL-list lines must be ignored.'
     $markdown = ConvertTo-ZapDastMarkdown -Result $clean -Origin $origin
     Assert-True ($markdown.Contains('Scope guard: passed')) 'Clean summary must report the scope guard as passed.'
+    Assert-True ($markdown.Contains('- Target: `http://localhost:8080` (disposable ReferenceApplication CI host, loopback only)')) 'Summary must name the disposable ReferenceApplication CI host as the target.'
     Assert-True ($markdown.Contains('Content Security Policy \| Test')) 'Summary must escape table pipes in alert names.'
 
     $leakyReport = @'

@@ -49,6 +49,8 @@ which the `ncat-v<version>` tags record.
   reviewed baseline dispositions for that scan do not cover. Low and Informational alerts are still only reported. The
   documentation describes the gate and what to do when it fails, and the plans no longer call the reports
   report-only (#194).
+* The OWASP ZAP job summary names its target as the disposable ReferenceApplication CI host. The "package-generated
+  application" wording came from the NCAT pilot (#194).
 * Reworded a code comment in the Governance Explorer script that the ZAP Suspicious Comments rule (10027) flagged as a
   false positive (#194).
 
