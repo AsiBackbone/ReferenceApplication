@@ -11,6 +11,14 @@ which the `ncat-v<version>` tags record.
 
 ### Added
 
+* The documentation site now declares the organization's shared `<meta>` Content Security Policy (landing-page
+  standard 3.3.0) immediately after `<meta charset>` in the DocFX layout override. `Validate-LandingPage.ps1` requires
+  the exact policy in the override and on every built page except generator reports and DocFX `toc.html` fragments,
+  placed directly after the real charset declaration and before the first `<script>`, `<style>` or `<link>`. It also
+  fails when a policy-governed inline script, including the rendered DocFX theme bootstrap, is not covered by the
+  policy's hash, when an external script is not same-origin, when a page uses inline event handlers or `javascript:`
+  URLs, or when `_googleAnalyticsTagId` is set. The checks are identical to the Framework's and Template's validators
+  (#201).
 * A report-only OWASP ZAP scan of the disposable Production-shaped CI host (rollout stage 1). The `Container smoke
   test` job first checks that anonymous requests are challenged on the local origin, then runs a bounded,
   unauthenticated spider and passive analysis from a digest-pinned ZAP image on loopback only, never following the
