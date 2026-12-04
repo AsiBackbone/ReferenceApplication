@@ -3,7 +3,7 @@ using ReferenceApplication.Web.Tests.Infrastructure;
 namespace ReferenceApplication.Web.Tests;
 
 /// <summary>
-/// Guards the recorded release-artifact signing decision (#129): the assessment states an explicit decision, the stable
+/// Guards the recorded release-artifact signing decision (#129, #203): the assessment states an explicit decision, the stable
 /// release procedure and the documentation site reach it, and CI exercises the fail-closed guard that enforces it.
 /// </summary>
 public sealed class ReleaseArtifactSigningDocumentationTests
@@ -12,15 +12,24 @@ public sealed class ReleaseArtifactSigningDocumentationTests
     private const string _guardPath = "scripts/Test-ReleaseArtifactSigning.ps1";
 
     /// <summary>
-    /// Verifies that the assessment records the Deferred decision the guard parses, together with the inventory, the
-    /// revisit triggers, and the separation from runtime governance evidence.
+    /// Verifies that the assessment records the not-applicable decision the guard parses, states that releases are not
+    /// signed, links the organization policy, and keeps the inventory, the revisit triggers, and the separation from
+    /// runtime governance evidence.
     /// </summary>
     [Fact]
-    public void Assessment_RecordsDeferredDecisionWithInventoryAndRevisitTriggers()
+    public void Assessment_RecordsNotApplicableDecisionWithInventoryAndRevisitTriggers()
     {
         string assessment = RepositoryFiles.ReadAllText(_assessmentPath);
 
-        Assert.Contains("\n**Decision:** Deferred\n", assessment.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+        Assert.Contains(
+            "\n**Decision:** Not Applicable \u2014 Current Distribution Model\n",
+            assessment.ReplaceLineEndings("\n"),
+            StringComparison.Ordinal);
+        Assert.Contains("**no release is signed**", assessment, StringComparison.Ordinal);
+        Assert.Contains(
+            "https://github.com/AsiBackbone/.github/blob/main/assurance/SIGSTORE.md",
+            assessment,
+            StringComparison.Ordinal);
         Assert.Contains("## Inventory", assessment, StringComparison.Ordinal);
         Assert.Contains("## Threat model", assessment, StringComparison.Ordinal);
         Assert.Contains("## Revisit triggers", assessment, StringComparison.Ordinal);

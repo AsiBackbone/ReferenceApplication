@@ -59,6 +59,16 @@ which the `ncat-v<version>` tags record.
 
 ### Changed
 
+* The [Release Artifact Signing Assessment](docs/release-artifact-signing.md) is reassessed against releases
+  `v0.1.0-alpha.1` through `v1.0.4` and reconciled with the organization release artifact signing and supply-chain
+  trust policy (AsiBackbone/.github#83). All 17 releases still have no attached assets, and no workflow publishes an
+  image, a package, or release files, so the decision changes from Deferred to **Not Applicable — Current
+  Distribution Model**. Releases are not signed. The assessment links the organization policy and records that native
+  NuGet author signing does not apply. It compares the inventory with #129 and `v1.0.2`, and records that `v1.0.2`,
+  `v1.0.3` and `v1.0.4` were published as lightweight tags, as `v1.0.1` was. `scripts/Test-ReleaseArtifactSigning.ps1`
+  now requires the new decision value, still fails a release that has any attached asset, and fails closed on the
+  retired `Deferred` value. Its self-test covers both cases (#203).
+
 * Both OWASP ZAP scans now enforce the alert gate (rollout stage 5). Each CI summary step runs the summary script with
   `-FailOnRisk 'Medium'`. The `Container smoke test` job fails on any Medium or High alert with an instance that the
   reviewed baseline dispositions for that scan do not cover. Low and Informational alerts are still only reported. The

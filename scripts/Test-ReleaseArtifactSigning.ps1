@@ -17,11 +17,14 @@ param(
     [switch] $SelfTest
 )
 
-# Enforces the release-artifact signing decision recorded in docs/release-artifact-signing.md (#129).
+# Enforces the release-artifact signing decision recorded in docs/release-artifact-signing.md (#129, #203).
 #
-# While the decision is "Deferred", a published release must carry no attached assets: GitHub's auto-generated source
-# archives are the only distributables, and they are not uploaded assets. If a release gains an attached asset, the
-# deferral no longer describes reality and this check fails until the decision is revisited and signing is implemented.
+# While the decision is "Not Applicable — Current Distribution Model", a published release must carry no attached
+# assets: GitHub's auto-generated source archives are the only distributables, and they are not uploaded assets. If a
+# release gains an attached asset, the classification no longer describes reality and this check fails until the
+# decision is revisited and signing is implemented. Any other decision value, including the retired "Deferred", fails
+# closed. The em dash is built from its code point so the comparison does not depend on how this file's encoding is
+# read.
 #
 # Asset names come from -AssetName when supplied, otherwise from `gh release view <Tag>`. Any failure to read the
 # decision or the release fails the check; nothing is treated as "no assets" by default.
@@ -32,9 +35,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $decisionRelativePath = 'docs/release-artifact-signing.md'
+$notApplicableDecision = "Not Applicable $([char]0x2014) Current Distribution Model"
 
 function Get-SigningDecision([string] $DecisionText) {
-    $match = [regex]::Match($DecisionText, '(?m)^\*\*Decision:\*\*\s*(?<decision>[A-Za-z]+)\b')
+    $match = [regex]::Match($DecisionText, '(?m)^\*\*Decision:\*\*[ \t]*(?<decision>[^\r\n]*?)[ \t]*\r?$')
     if (-not $match.Success) {
         throw "Release artifact signing check failed: $decisionRelativePath does not record a '**Decision:**' line."
     }
@@ -45,23 +49,20 @@ function Get-SigningDecision([string] $DecisionText) {
 function Assert-ReleaseAssetsMatchDecision([string] $Decision, [string] $ReleaseTag, [string[]] $Assets) {
     $attached = @($Assets | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 
-    switch ($Decision) {
-        'Deferred' {
-            if ($attached.Count -gt 0) {
-                throw ("Release artifact signing check failed: release '$ReleaseTag' has attached asset(s) " +
-                    "[$($attached -join ', ')], but $decisionRelativePath records signing as Deferred because no " +
-                    'release assets are distributed. Revisit the decision and sign the exact published bytes before ' +
-                    'publishing release assets.')
-            }
-
-            return "Release '$ReleaseTag' has no attached assets; the Deferred signing decision still holds."
-        }
-        default {
-            throw ("Release artifact signing check failed: decision '$Decision' is not supported by this validator. " +
-                'Implementing signing must extend this check to verify each asset''s Sigstore bundle and signer ' +
-                'identity before the decision can change.')
-        }
+    if ($Decision -cne $notApplicableDecision) {
+        throw ("Release artifact signing check failed: decision '$Decision' is not supported by this validator. " +
+            'Implementing signing must extend this check to verify each asset''s Sigstore bundle and signer ' +
+            'identity before the decision can change.')
     }
+
+    if ($attached.Count -gt 0) {
+        throw ("Release artifact signing check failed: release '$ReleaseTag' has attached asset(s) " +
+            "[$($attached -join ', ')], but $decisionRelativePath classifies signing as not applicable because no " +
+            'release assets are distributed. Revisit the decision and sign the exact published bytes before ' +
+            'publishing release assets.')
+    }
+
+    return "Release '$ReleaseTag' has no attached assets; the not-applicable signing classification still holds."
 }
 
 function Get-PublishedAssetNames([string] $ReleaseTag, [string] $ReleaseRepository) {
@@ -103,29 +104,40 @@ function Invoke-SelfTest {
         throw "Self-test '$Name' passed but was expected to fail."
     }
 
-    Assert-Passes 'checked-in decision parses as Deferred' {
-        $text = Get-Content -LiteralPath (Join-Path $RepositoryRoot $decisionRelativePath) -Raw
-        if ((Get-SigningDecision $text) -ne 'Deferred') {
-            throw 'The checked-in decision is not Deferred.'
+    Assert-Passes 'checked-in decision parses as not applicable' {
+        $text = Get-Content -LiteralPath (Join-Path $RepositoryRoot $decisionRelativePath) -Raw -Encoding utf8
+        if ((Get-SigningDecision $text) -cne $notApplicableDecision) {
+            throw "The checked-in decision is not '$notApplicableDecision'."
         }
     }
     Assert-Fails 'missing decision line' "does not record a '**Decision:**' line" {
         Get-SigningDecision "# Release artifact signing`n`nNo decision here.`n"
     }
-    Assert-Passes 'deferred with no assets' {
-        Assert-ReleaseAssetsMatchDecision 'Deferred' 'v1.0.1' @()
+    Assert-Passes 'decision line with trailing whitespace and CRLF parses' {
+        if ((Get-SigningDecision "**Decision:** $notApplicableDecision `r`n") -cne $notApplicableDecision) {
+            throw 'The decision did not parse.'
+        }
     }
-    Assert-Passes 'deferred with blank asset output' {
-        Assert-ReleaseAssetsMatchDecision 'Deferred' 'v1.0.1' @('', ' ')
+    Assert-Passes 'not applicable with no assets' {
+        Assert-ReleaseAssetsMatchDecision $notApplicableDecision 'v1.0.4' @()
     }
-    Assert-Fails 'deferred with an attached archive' 'has attached asset(s) [ReferenceApplication-1.0.2.zip]' {
-        Assert-ReleaseAssetsMatchDecision 'Deferred' 'v1.0.2' @('ReferenceApplication-1.0.2.zip')
+    Assert-Passes 'not applicable with blank asset output' {
+        Assert-ReleaseAssetsMatchDecision $notApplicableDecision 'v1.0.4' @('', ' ')
     }
-    Assert-Fails 'deferred with an archive and its bundle' 'has attached asset(s)' {
-        Assert-ReleaseAssetsMatchDecision 'Deferred' 'v1.0.2' @('app.zip', 'app.zip.sigstore.json')
+    Assert-Fails 'not applicable with an attached archive' 'has attached asset(s) [ReferenceApplication-1.0.5.zip]' {
+        Assert-ReleaseAssetsMatchDecision $notApplicableDecision 'v1.0.5' @('ReferenceApplication-1.0.5.zip')
+    }
+    Assert-Fails 'not applicable with an archive and its bundle' 'has attached asset(s)' {
+        Assert-ReleaseAssetsMatchDecision $notApplicableDecision 'v1.0.5' @('app.zip', 'app.zip.sigstore.json')
+    }
+    Assert-Fails 'retired Deferred decision fails closed' "decision 'Deferred' is not supported" {
+        Assert-ReleaseAssetsMatchDecision 'Deferred' 'v1.0.5' @()
+    }
+    Assert-Fails 'decision with a hyphen instead of the em dash fails closed' 'is not supported' {
+        Assert-ReleaseAssetsMatchDecision 'Not Applicable - Current Distribution Model' 'v1.0.5' @()
     }
     Assert-Fails 'unsupported decision fails closed' "decision 'Implemented' is not supported" {
-        Assert-ReleaseAssetsMatchDecision 'Implemented' 'v1.0.2' @('app.zip', 'app.zip.sigstore.json')
+        Assert-ReleaseAssetsMatchDecision 'Implemented' 'v1.0.5' @('app.zip', 'app.zip.sigstore.json')
     }
 
     Write-Host "Release artifact signing self-test passed ($script:assertions assertions)."
@@ -147,7 +159,7 @@ if (-not (Test-Path -LiteralPath $decisionPath -PathType Leaf)) {
     throw "Release artifact signing check failed: required file is missing: $decisionPath"
 }
 
-$decision = Get-SigningDecision (Get-Content -LiteralPath $decisionPath -Raw)
+$decision = Get-SigningDecision (Get-Content -LiteralPath $decisionPath -Raw -Encoding utf8)
 $assets = if ($PSBoundParameters.ContainsKey('AssetName')) { @($AssetName) } else { Get-PublishedAssetNames $Tag $Repository }
 
 Write-Host (Assert-ReleaseAssetsMatchDecision $decision $Tag $assets)
