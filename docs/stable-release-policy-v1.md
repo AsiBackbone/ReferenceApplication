@@ -268,9 +268,10 @@ waived ad hoc for the first stable release.
     ./scripts/Test-ReleaseArtifactSigning.ps1 -Tag v1.0.0
     ```
 
-    Releases distribute no attached assets, so Sigstore signing is deferred under the
-    [Release Artifact Signing Assessment](release-artifact-signing.md). The guard fails if the release has any attached
-    asset while that decision stands; attaching release assets requires implementing signing first.
+    Releases distribute no attached assets, so release signing is classified as not applicable under the
+    [Release Artifact Signing Assessment](release-artifact-signing.md), and releases are not signed. The guard fails if
+    the release has any attached asset while that classification stands; attaching release assets requires
+    implementing signing first.
 
 ## Rollback, withdrawal, and post-release handling
 
