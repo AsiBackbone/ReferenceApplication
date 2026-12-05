@@ -94,7 +94,7 @@
       "AsiBackbone.DependencyInjection": {
         "type": "Transitive",
         "resolved": "7.5.6",
-        "contentHash": "kf6vmfSesM1dqodD/oZMj4LbXvDTIJmraxi6cWLgc15a0hDg/gZ9mvJ8QpopUGSRXT+eQAVITH1WpxAqewEPbQ==",
+        "contentHash": "+hj8eOnHnczbQe/X3sD3Lqba+XGFyBA+vjHj3w8zod5e3CtM19WkJEj32fzRlLuGKTlGQnBA2TIiKmAJZPHDIw==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "10.0.15"
         }
@@ -593,11 +593,6 @@
         "resolved": "5.0.0",
         "contentHash": "dDoKi0PnDz31yAyETfRntsLArTlVAVzUzCIvvEDsDsucrl33Dl8pIJG06ePTJTI3tGpeyHS9Cq7Foc/s4EeKcg=="
       },
-      "Microsoft.Win32.SystemEvents": {
-        "type": "Transitive",
-        "resolved": "10.0.12",
-        "contentHash": "kdj5cqOwgZCMltEhQ4+WVUoFkMHG08EJfy1MDyS9H+FBg66vTTFyX8YcNl8IQh5wRQv79P+iduQgDGY8ucBR+w=="
-      },
       "OpenTelemetry": {
         "type": "Transitive",
         "resolved": "1.21.0",
@@ -696,16 +691,15 @@
       },
       "Sustainsys.Saml2": {
         "type": "Transitive",
-        "resolved": "2.11.1",
-        "contentHash": "6/JS302UgRXQgS6FtbekV4o5cc4OphyVJ0OPLm+9QLdm8zsE85PR7uY7IETRk9D99ffcvtsR+ZNWDHn8Uhgjfw==",
+        "resolved": "2.11.2",
+        "contentHash": "QWE0h4BqGisnMY2eaSouXN/nWIh/RfC8Jah88m/+DiIaz44+1p9sggvrusELygZZRwF3npg47ag37Op4GA5aZw==",
         "dependencies": {
           "Microsoft.Extensions.Caching.Memory": "2.1.2",
           "Microsoft.IdentityModel.Protocols": "5.7.0",
           "Microsoft.IdentityModel.Tokens": "5.7.0",
           "Microsoft.IdentityModel.Tokens.Saml": "5.7.0",
           "System.Configuration.ConfigurationManager": "4.4.1",
-          "System.Drawing.Common": "4.7.2",
-          "System.Security.Cryptography.Xml": "4.7.1"
+          "System.Security.Cryptography.Xml": "8.0.5"
         }
       },
       "System.Diagnostics.DiagnosticSource": {
@@ -744,27 +738,10 @@
       },
       "System.Security.Cryptography.Xml": {
         "type": "Transitive",
-        "resolved": "4.7.1",
-        "contentHash": "ddAre1QiT5cACLNWLLE3Smk61yhHr4IzQbt0FZiHsD63aFse0xSjbQU3+Fycc5elKhqNwgwk7ueOh3x9Rv9uIg==",
+        "resolved": "8.0.5",
+        "contentHash": "vu85aidUbxTh39CXdo/4mgtDlBNQ0h6k7oq5RIBwV2V2QYbRvtY6XlV3ikwYIyLX/LyaOraVvoCVVYnjFbV4/w==",
         "dependencies": {
-          "System.Security.Cryptography.Pkcs": "4.7.0",
-          "System.Security.Permissions": "4.7.0"
-        }
-      },
-      "System.Security.Permissions": {
-        "type": "Transitive",
-        "resolved": "4.7.0",
-        "contentHash": "dkOV6YYVBnYRa15/yv004eCGRBVADXw8qRbbNiCn/XpdJSUXkkUeIvdvFHkvnko4CdKMqG8yRHC4ox83LSlMsQ==",
-        "dependencies": {
-          "System.Windows.Extensions": "4.7.0"
-        }
-      },
-      "System.Windows.Extensions": {
-        "type": "Transitive",
-        "resolved": "4.7.0",
-        "contentHash": "CeWTdRNfRaSh0pm2gDTJFwVaXfTq6Xwv/sA887iwPTneW7oMtMlpvDIO+U60+3GWTB7Aom6oQwv5VZVUhQRdPQ==",
-        "dependencies": {
-          "System.Drawing.Common": "4.7.0"
+          "System.Security.Cryptography.Pkcs": "8.0.2"
         }
       },
       "xunit.analyzers": {
@@ -872,14 +849,14 @@
           "Serilog.Settings.Configuration": "[10.0.1, )",
           "Serilog.Sinks.Console": "[6.1.1, )",
           "Serilog.Sinks.File": "[7.0.0, )",
-          "Sustainsys.Saml2.AspNetCore2": "[2.11.1, )"
+          "Sustainsys.Saml2.AspNetCore2": "[2.11.2, )"
         }
       },
       "AsiBackbone.AspNetCore": {
         "type": "CentralTransitive",
         "requested": "[7.5.6, )",
         "resolved": "7.5.6",
-        "contentHash": "RTIRtNRzxi1swq7igLDgCCcSI6tAcFWZzOoHU5kvYMvkrMdwtxIrV+Rsroaw2XGtT0Hb5O8SOUs4qvH4p124CA==",
+        "contentHash": "raFVJ20XP/EIHxow9QWHpq6OsHWmPkDEcu8wty4tmer/iE6ndM2txTr+XRwqKPDQuVus21gVTYgeXrre4ekGqA==",
         "dependencies": {
           "AsiBackbone.Core": "7.5.6",
           "AsiBackbone.DependencyInjection": "7.5.6"
@@ -889,7 +866,7 @@
         "type": "CentralTransitive",
         "requested": "[7.5.6, )",
         "resolved": "7.5.6",
-        "contentHash": "vqZiZjHtbQnj5wLt1ZSnsnTXFNfzSMSDBx24kicccM4OyCDZa9T0HsAP827NssddllJ0edPI0AwhHcVwPfUyWw==",
+        "contentHash": "SW8rIGbB248csSs+/YGCbLRoMUoaMMHjXFCBSn1m8YWereG3JzzxkKAPTZZ4IR+wcSe742Gcv1389+9fr3HNog==",
         "dependencies": {
           "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
           "Microsoft.Extensions.Options": "10.0.15"
@@ -943,7 +920,7 @@
         "type": "CentralTransitive",
         "requested": "[7.5.6, )",
         "resolved": "7.5.6",
-        "contentHash": "cYENHZI3KQMdZdrvgMORmX/Y2s2khVudaFUprKJxcijgsEjK4ajGCGbFdAGZA4SoUYvVQVHw8T1ulQdVdGtWCw==",
+        "contentHash": "YROrIyysCOIVdBbtL7T3u/cW2s0h66yO8pJ5iCBVRjGOJ0LwtdjHMpDho8yN5tC/u3U5cf5DuXz+1eG4/rTF2g==",
         "dependencies": {
           "AsiBackbone.Core": "7.5.6",
           "AsiBackbone.DependencyInjection": "7.5.6",
@@ -1144,11 +1121,11 @@
       },
       "Sustainsys.Saml2.AspNetCore2": {
         "type": "CentralTransitive",
-        "requested": "[2.11.1, )",
-        "resolved": "2.11.1",
-        "contentHash": "PtA8TbsmfiGFqI0JoIEr0a4DmhonuRlIk8KnbZUJ6R634VfI5ozDKNrdNnnXyc+qiPU/vdkdbVOyo5jR5stsyA==",
+        "requested": "[2.11.2, )",
+        "resolved": "2.11.2",
+        "contentHash": "yUcQA/MhmOP/D4ARYvOL/ZExZivOElTsG4ieZJPsJtileKRKyAadHGEbaAqTYnTxc/QfSeRI6kG/3DZJcpLVpA==",
         "dependencies": {
-          "Sustainsys.Saml2": "2.11.1"
+          "Sustainsys.Saml2": "2.11.2"
         }
       },
       "System.Configuration.ConfigurationManager": {
@@ -1159,15 +1136,6 @@
         "dependencies": {
           "System.Diagnostics.EventLog": "9.0.11",
           "System.Security.Cryptography.ProtectedData": "9.0.11"
-        }
-      },
-      "System.Drawing.Common": {
-        "type": "CentralTransitive",
-        "requested": "[10.0.12, )",
-        "resolved": "10.0.12",
-        "contentHash": "FBUxiucg2gsnyItbpGgyXI5u8FYLcqdLKS1XJkHHTj3RK1c6kpsJr/Y9i4edUNF7LqCYFrHqpHEvpt8/lNBe9w==",
-        "dependencies": {
-          "Microsoft.Win32.SystemEvents": "10.0.12"
         }
       },
       "System.Security.Cryptography.Pkcs": {
