@@ -59,6 +59,10 @@ which the `ncat-v<version>` tags record.
 
 ### Changed
 
+* Updated the nine centrally managed AsiBackbone packages from `7.5.6` to the backward-compatible `7.5.7`
+  security-validation, release-policy, documentation, and dependency maintenance patch, and regenerated all package
+  lock files. Stable APIs, durable schemas, runtime dependency declarations, and runtime decision behavior are
+  unchanged.
 * The integration baseline was refreshed to NCAT `2.11.13`, aligning the raw scaffold and exact license inventory
   with the Sustainsys.Saml2.AspNetCore2 `2.11.2` dependency already adopted on `main`.
 * The [Release Artifact Signing Assessment](docs/release-artifact-signing.md) is reassessed against releases
