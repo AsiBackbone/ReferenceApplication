@@ -59,6 +59,8 @@ which the `ncat-v<version>` tags record.
 
 ### Changed
 
+* The integration baseline was refreshed to NCAT `2.11.13`, aligning the raw scaffold and exact license inventory
+  with the Sustainsys.Saml2.AspNetCore2 `2.11.2` dependency already adopted on `main`.
 * The [Release Artifact Signing Assessment](docs/release-artifact-signing.md) is reassessed against releases
   `v0.1.0-alpha.1` through `v1.0.4` and reconciled with the organization release artifact signing and supply-chain
   trust policy (AsiBackbone/.github#83). All 17 releases still have no attached assets, and no workflow publishes an
