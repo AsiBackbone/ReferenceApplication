@@ -4,15 +4,15 @@
     "net10.0": {
       "AsiBackbone.Analyzers": {
         "type": "Direct",
-        "requested": "[7.5.6, )",
-        "resolved": "7.5.6",
-        "contentHash": "d8y9tOtodHHjLJwbHNlz1EycZbJp/t5dEyeIyxGqPAlWnIoqbqCPK7jJb+Kho/RnyzMcTioA8khhcj8Ma+xrgA=="
+        "requested": "[7.5.7, )",
+        "resolved": "7.5.7",
+        "contentHash": "3DamOg0BXfqJZ2QhfMHjc0edNudl+ss2XMN2xxTNt/bfvX/lVcgn/4iXQDF1pMPcbh/ZMyQq+1l/8jHDu359lg=="
       },
       "AsiBackbone.Core": {
         "type": "Direct",
-        "requested": "[7.5.6, )",
-        "resolved": "7.5.6",
-        "contentHash": "vqZiZjHtbQnj5wLt1ZSnsnTXFNfzSMSDBx24kicccM4OyCDZa9T0HsAP827NssddllJ0edPI0AwhHcVwPfUyWw==",
+        "requested": "[7.5.7, )",
+        "resolved": "7.5.7",
+        "contentHash": "4erqQ90IBQb5PyNBnaeMVztJ4qsHo2XKLJ4eNX2sejQ69gqGO6ianF/EFDxSeeXv5xVhYAy4mOmkV1PuZni0AQ==",
         "dependencies": {
           "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
           "Microsoft.Extensions.Options": "10.0.15"
@@ -20,12 +20,12 @@
       },
       "AsiBackbone.EntityFrameworkCore": {
         "type": "Direct",
-        "requested": "[7.5.6, )",
-        "resolved": "7.5.6",
-        "contentHash": "QfPY7YE5g2YeJV7iz+LMBZKHhIcJNqqwXqgZGAq3WJfgNvOpGOEYFoZP7mRxDYYCYN3LnRqmboeuPLdpE5fRtg==",
+        "requested": "[7.5.7, )",
+        "resolved": "7.5.7",
+        "contentHash": "ziP+FQ0/cwDi8NjGI0XH3pARxnY5uGdk2NUGnaGqIXYuMegQDwcAkcEA/q0hH5o4pLUFjEIBfmWItwoNjBISbA==",
         "dependencies": {
-          "AsiBackbone.Core": "7.5.6",
-          "AsiBackbone.DependencyInjection": "7.5.6",
+          "AsiBackbone.Core": "7.5.7",
+          "AsiBackbone.DependencyInjection": "7.5.7",
           "Microsoft.EntityFrameworkCore": "10.0.15",
           "Microsoft.EntityFrameworkCore.Relational": "10.0.15",
           "Microsoft.Extensions.Logging.Abstractions": "10.0.15"
@@ -103,8 +103,8 @@
       },
       "AsiBackbone.DependencyInjection": {
         "type": "Transitive",
-        "resolved": "7.5.6",
-        "contentHash": "kf6vmfSesM1dqodD/oZMj4LbXvDTIJmraxi6cWLgc15a0hDg/gZ9mvJ8QpopUGSRXT+eQAVITH1WpxAqewEPbQ==",
+        "resolved": "7.5.7",
+        "contentHash": "oTnXOuVcdTVvSNGBTFC5KLqzl8kBkVe8hYz5yrDh+xDNy42BaCJW/eycoH9vAq8jyPz/sOLMmz9e+HS6VAUR1w==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "10.0.15"
         }
