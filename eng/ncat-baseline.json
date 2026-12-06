@@ -1,6 +1,6 @@
 {
   "templatePackage": "NetCoreApplicationTemplate",
-  "version": "2.11.12",
+  "version": "2.11.13",
   "templateShortName": "netcoreapp-template",
   "name": "ReferenceApplication",
   "options": {
