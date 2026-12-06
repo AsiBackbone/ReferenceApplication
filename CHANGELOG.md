@@ -9,6 +9,8 @@ which the `ncat-v<version>` tags record.
 
 ## Unreleased
 
+## 1.0.5 - 2026-12-06
+
 ### Added
 
 * The documentation site now declares the organization's shared `<meta>` Content Security Policy (landing-page
@@ -65,6 +67,9 @@ which the `ncat-v<version>` tags record.
   unchanged.
 * The integration baseline was refreshed to NCAT `2.11.13`, aligning the raw scaffold and exact license inventory
   with the Sustainsys.Saml2.AspNetCore2 `2.11.2` dependency already adopted on `main`.
+* Updated Sustainsys.Saml2.AspNetCore2 from `2.11.1` to `2.11.2`, refreshed the pinned .NET 10 SDK and ASP.NET Core
+  runtime container-image digests, and temporarily deferred the .NET 11-aligned Serilog packages until the repository's
+  planned .NET 11 migration begins (#206, #207, #208, #209).
 * The [Release Artifact Signing Assessment](docs/release-artifact-signing.md) is reassessed against releases
   `v0.1.0-alpha.1` through `v1.0.4` and reconciled with the organization release artifact signing and supply-chain
   trust policy (AsiBackbone/.github#83). All 17 releases still have no attached assets, and no workflow publishes an
