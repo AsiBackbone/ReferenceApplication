@@ -640,10 +640,37 @@ jobs:
         with:
           global-json-file: global.json
 
+
       - name: Build the previous release's migration bundle
         run: |
           git fetch --no-tags --depth 1 origin "refs/tags/$PREVIOUS_RELEASE:refs/tags/$PREVIOUS_RELEASE"
           git worktree add "$RUNNER_TEMP/previous-release" "$PREVIOUS_RELEASE"
+
+          # Historical migration testing only.
+          # Preserve the original release dependencies and lock files.
+          # Suppress only the explicitly reviewed historical advisory.
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          props = Path(os.environ["RUNNER_TEMP"]) / "previous-release" / "Directory.Build.props"
+          content = props.read_text(encoding="utf-8-sig")
+
+          suppression = """
+            <ItemGroup>
+              <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-jhxf-6qff-p2jg" />
+            </ItemGroup>
+          """
+
+          if "</Project>" not in content:
+              raise RuntimeError("Unable to locate closing Project element.")
+
+          props.write_text(
+              content.replace("</Project>", suppression + "</Project>", 1),
+              encoding="utf-8"
+          )
+          PY
+
           docker build --target migrations --tag referenceapplication-migrations:previous "$RUNNER_TEMP/previous-release"
 
       - name: Build this commit's images
@@ -656,7 +683,7 @@ jobs:
           data="$RUNNER_TEMP/upgrade-data"
           mkdir -p "$data"
           chmod 0777 "$data"
-          docker run --rm --volume "$data:/app/data" \
+          docker run --rm --network none --volume "$data:/app/data" \
             --env ASPNETCORE_ENVIRONMENT=Development \
             --env ReferenceApplication__DemoIdentity__Enabled=false \
             --env "ConnectionStrings__ApplicationDatabase=Data Source=/app/data/upgrade.db" \
@@ -670,7 +697,7 @@ jobs:
         run: |
           data="$RUNNER_TEMP/upgrade-data"
           upgrade() {
-            docker run --rm --volume "$data:/app/data" \
+            docker run --rm --network none --volume "$data:/app/data" \
               --env ASPNETCORE_ENVIRONMENT=Development \
               --env ReferenceApplication__DemoIdentity__Enabled=false \
               --env "ConnectionStrings__ApplicationDatabase=Data Source=/app/data/upgrade.db" \
