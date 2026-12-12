@@ -9,6 +9,11 @@ which the `ncat-v<version>` tags record.
 
 ## Unreleased
 
+### Changed
+
+* Refreshed the integration baseline to NCAT `2.11.15`, adopting its .NET 10.0.16 dependency baseline and Azure Linux
+  3.0 runtime image while preserving ReferenceApplication-owned release metadata and migration-container support.
+
 ## 1.0.5 - 2026-12-06
 
 ### Added
