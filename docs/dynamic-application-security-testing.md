@@ -525,6 +525,7 @@ Scanner check: DETECTED
 High | 1 | 1 | 0
 Medium | 0 | 0 | 0
 Low | 0 | 0 | 0
+Informational | 9 | 7 | 2
 ```
 
 Failing summary excerpt for a second unmatched High instance:
@@ -539,6 +540,7 @@ Scanner check: DETECTED
 High | 2 | 1 | 1
 Medium | 0 | 0 | 0
 Low | 0 | 0 | 0
+Informational | 9 | 7 | 2
 ```
 
 #### Adding or changing a disposition
