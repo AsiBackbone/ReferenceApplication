@@ -441,7 +441,9 @@ public sealed partial class RepositoryControlsTests
         const string origin = "http://localhost:8080/";
         string[] environments = ["production-unauthenticated", "development-authenticated"];
         string[] dispositions = ["acceptable-platform-behavior", "scanner-limitation"];
-        string[] requiredFields = ["pluginId", "environment", "urlPattern", "disposition", "rationale", "owner", "reviewBy", "reviewCondition"];
+        string[] summaryRationales = ["framework-antiforgery-metadata", "passive-canary-form-replay", "local-redirect-scanner-limitation"];
+        string[] summaryReviewTriggers = ["antiforgery-context-changes", "canary-form-processing-changes", "local-redirect-handling-changes"];
+        string[] requiredFields = ["pluginId", "environment", "urlPattern", "disposition", "rationale", "summaryRationale", "owner", "reviewBy", "reviewCondition", "summaryReviewTrigger"];
         string[] optionalFields = ["parameter", "confidence", "evidenceCondition"];
         string[] canaryUrls =
         [
@@ -479,6 +481,8 @@ public sealed partial class RepositoryControlsTests
             Assert.Matches(ZapPluginIdRegex(), pluginId);
             Assert.Contains(environment, environments);
             Assert.Contains(entry.GetProperty("disposition").GetString(), dispositions);
+            Assert.Contains(entry.GetProperty("summaryRationale").GetString(), summaryRationales);
+            Assert.Contains(entry.GetProperty("summaryReviewTrigger").GetString(), summaryReviewTriggers);
             Assert.True(keys.Add($"{pluginId} {environment} {pattern}"), $"Duplicate disposition for rule {pluginId} in {environment}: {pattern}");
 
             // Justified, owned, and dated: a real explanation, an owner from CODEOWNERS, and a calendar review-by date.

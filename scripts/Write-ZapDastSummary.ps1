@@ -47,6 +47,16 @@ $ErrorActionPreference = 'Stop'
 
 $script:SuppressionEnvironments = @('production-unauthenticated', 'development-authenticated')
 $script:SuppressionDispositions = @('acceptable-platform-behavior', 'scanner-limitation')
+$script:SuppressionRationaleSummaries = [ordered]@{
+    'framework-antiforgery-metadata' = 'Reviewed framework antiforgery metadata is not an authentication session identifier.'
+    'passive-canary-form-replay' = 'The scanner replayed the synthetic passive-canary value through form-discovered URLs; the matched GET action does not consume it.'
+    'local-redirect-scanner-limitation' = 'The scanner varied a local-redirect parameter that is validated as local and is not used for file access.'
+}
+$script:SuppressionReviewTriggerSummaries = [ordered]@{
+    'antiforgery-context-changes' = 'Re-review if the reported cookie role or antiforgery-protected form context changes.'
+    'canary-form-processing-changes' = 'Re-review if the passive-canary page, form topology, or scanner form processing changes.'
+    'local-redirect-handling-changes' = 'Re-review if the redirect parameter, URL, scanner evidence, or application handling changes.'
+}
 
 # The passive-scan canary URLs of both CI scans. A suppression may never match one of them, for any rule.
 $script:KnownCanaryUrls = @(
@@ -180,12 +190,12 @@ function ConvertTo-ZapSuppressionList {
     foreach ($entry in @($entries)) {
         $label = "Suppression #$index"
         if ($null -eq $entry -or $entry -isnot [System.Management.Automation.PSCustomObject]) {
-            throw "$label must be an object with pluginId, environment, urlPattern, disposition, rationale, owner, reviewBy, and reviewCondition."
+            throw "$label must be an object with pluginId, environment, urlPattern, disposition, rationale, summaryRationale, owner, reviewBy, reviewCondition, and summaryReviewTrigger."
         }
 
         # Required and optional fields are non-empty JSON strings. Values are never coerced, so the loader and
         # RepositoryControlsTests enforce the same format.
-        $requiredFields = @('pluginId', 'environment', 'urlPattern', 'disposition', 'rationale', 'owner', 'reviewBy', 'reviewCondition')
+        $requiredFields = @('pluginId', 'environment', 'urlPattern', 'disposition', 'rationale', 'summaryRationale', 'owner', 'reviewBy', 'reviewCondition', 'summaryReviewTrigger')
         $optionalFields = @('parameter', 'confidence', 'evidenceCondition')
         foreach ($property in $entry.PSObject.Properties) {
             if (@($requiredFields + $optionalFields) -cnotcontains $property.Name) {
@@ -238,6 +248,12 @@ function ConvertTo-ZapSuppressionList {
 
         if ($script:SuppressionDispositions -cnotcontains $values.disposition) {
             throw "$label disposition must be one of $($script:SuppressionDispositions -join ', '): '$($values.disposition)'."
+        }
+        if ($script:SuppressionRationaleSummaries.Keys -cnotcontains $values.summaryRationale) {
+            throw "$label summaryRationale must be one of $($script:SuppressionRationaleSummaries.Keys -join ', '): '$($values.summaryRationale)'."
+        }
+        if ($script:SuppressionReviewTriggerSummaries.Keys -cnotcontains $values.summaryReviewTrigger) {
+            throw "$label summaryReviewTrigger must be one of $($script:SuppressionReviewTriggerSummaries.Keys -join ', '): '$($values.summaryReviewTrigger)'."
         }
         if ($values.ContainsKey('confidence') -and $script:ConfidenceNames.Values -cnotcontains $values.confidence) {
             throw "$label confidence must be one of $($script:ConfidenceNames.Values -join ', '): '$($values.confidence)'."
@@ -314,9 +330,11 @@ function ConvertTo-ZapSuppressionList {
                 Regex           = $regex
                 Disposition     = $values.disposition
                 Rationale       = $values.rationale
+                SummaryRationale = $script:SuppressionRationaleSummaries[$values.summaryRationale]
                 Owner           = $values.owner
                 ReviewBy        = $reviewBy.Date
                 ReviewCondition = $values.reviewCondition
+                SummaryReviewTrigger = $script:SuppressionReviewTriggerSummaries[$values.summaryReviewTrigger]
                 Parameter       = if ($values.ContainsKey('parameter')) { $values.parameter } else { $null }
                 Confidence      = if ($values.ContainsKey('confidence')) { $values.confidence } else { $null }
                 EvidenceCondition = if ($values.ContainsKey('evidenceCondition')) { $values.evidenceCondition } else { $null }
@@ -601,7 +619,9 @@ function ConvertTo-ZapDastMarkdown {
             if ($null -ne $suppression.Confidence) { $conditions += "confidence must remain $(ConvertTo-MarkdownText -Text $suppression.Confidence)" }
             if ($suppression.EvidenceCondition -ceq 'empty') { $conditions += 'evidence must remain present and empty' }
             $conditionText = if ($conditions.Count -gt 0) { " Conditions: $($conditions -join '; ')." } else { '' }
-            [void]$builder.AppendLine("- Rule $($suppression.PluginId), category $(ConvertTo-MarkdownText -Text $suppression.Disposition), ``$scope``: $($applied.Matched) instance(s) suppressed. Rationale: $(ConvertTo-MarkdownText -Text $suppression.Rationale) Owner: $(ConvertTo-MarkdownText -Text $suppression.Owner); review by $($suppression.ReviewBy.ToString('yyyy-MM-dd')). Review trigger: $(ConvertTo-MarkdownText -Text $suppression.ReviewCondition)$conditionText")
+            # Free-form rationale and review-condition text remain in the reviewed baseline but never enter the CI
+            # summary. Only allowlisted codes resolved to script-owned text above may be rendered here.
+            [void]$builder.AppendLine("- Rule $($suppression.PluginId), category $(ConvertTo-MarkdownText -Text $suppression.Disposition), ``$scope``: $($applied.Matched) instance(s) suppressed. Rationale: $(ConvertTo-MarkdownText -Text $suppression.SummaryRationale) Owner: $(ConvertTo-MarkdownText -Text $suppression.Owner); review by $($suppression.ReviewBy.ToString('yyyy-MM-dd')). Review trigger: $(ConvertTo-MarkdownText -Text $suppression.SummaryReviewTrigger)$conditionText")
         }
     }
 
@@ -660,7 +680,7 @@ function Invoke-SelfTest {
     # disposition and review-by date, so a rejected fixture fails for the reason it was written for.
     $fixtureEnvironment = 'development-authenticated'
     $fixtureToday = [datetime]::new(2027, 1, 15)
-    $fixtureFields = '"environment": "development-authenticated", "disposition": "scanner-limitation", "reviewBy": "2027-06-30", '
+    $fixtureFields = '"environment": "development-authenticated", "disposition": "scanner-limitation", "summaryRationale": "local-redirect-scanner-limitation", "reviewBy": "2027-06-30", "summaryReviewTrigger": "local-redirect-handling-changes", '
 
     function Read-SuppressionFixture {
         param([string]$SuppressionsJson)
@@ -947,7 +967,7 @@ function Invoke-SelfTest {
     }
 
     # Baseline dispositions: required environment, disposition and review-by date. These fixtures are written in full.
-    $complete = '"pluginId": "10112", "urlPattern": "^http://localhost:8080/governance-explorer$", "rationale": "r", "owner": "o", "reviewCondition": "c"'
+    $complete = '"pluginId": "10112", "urlPattern": "^http://localhost:8080/governance-explorer$", "rationale": "r", "summaryRationale": "local-redirect-scanner-limitation", "owner": "o", "reviewCondition": "c", "summaryReviewTrigger": "local-redirect-handling-changes"'
     $invalidDispositions = @(
         "{ `"suppressions`": [ { $complete, `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }",
         "{ `"suppressions`": [ { $complete, `"environment`": `"production`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }",
@@ -962,7 +982,9 @@ function Invoke-SelfTest {
         "{ `"suppressions`": [ { $($complete -replace '"pluginId": "10112"', '"pluginId": 10112'), `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }",
         "{ `"suppressions`": [ { $($complete -replace '"owner": "o"', '"owner": 123'), `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }",
         "{ `"suppressions`": [ { $($complete -replace '"rationale": "r"', '"rationale": [ "r" ]'), `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }",
-        "{ `"suppressions`": [ { $complete, `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`", `"scope`": `"global`" } ] }"
+        "{ `"suppressions`": [ { $complete, `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`", `"scope`": `"global`" } ] }",
+        "{ `"suppressions`": [ { $($complete -replace '"summaryRationale": "local-redirect-scanner-limitation"', '"summaryRationale": "free-form"'), `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }",
+        "{ `"suppressions`": [ { $($complete -replace '"summaryReviewTrigger": "local-redirect-handling-changes"', '"summaryReviewTrigger": "free-form"'), `"environment`": `"development-authenticated`", `"disposition`": `"scanner-limitation`", `"reviewBy`": `"2027-06-30`" } ] }"
     )
     Assert-True ($invalidDispositions[9].Contains('"pluginId": 10112') -and $invalidDispositions[10].Contains('"owner": 123') -and $invalidDispositions[11].Contains('"rationale": [ "r" ]')) 'The type fixtures must replace the string values they test.'
     foreach ($invalid in $invalidDispositions) {
@@ -1002,7 +1024,7 @@ function Invoke-SelfTest {
 
     $customCanaryRejected = $false
     try {
-        [void](ConvertTo-ZapSuppressionList -Origin $origin -CanaryUrls @('http://localhost:8080/health?password=zap-passive-canary') -SuppressionsJson "{ `"suppressions`": [ { `"pluginId`": `"10024`", `"environment`": `"development-authenticated`", `"urlPattern`": `"^http://localhost:8080/health\\?.*$`", `"disposition`": `"scanner-limitation`", `"rationale`": `"r`", `"owner`": `"o`", `"reviewBy`": `"2027-06-30`", `"reviewCondition`": `"c`" } ] }")
+        [void](ConvertTo-ZapSuppressionList -Origin $origin -CanaryUrls @('http://localhost:8080/health?password=zap-passive-canary') -SuppressionsJson "{ `"suppressions`": [ { `"pluginId`": `"10024`", `"environment`": `"development-authenticated`", `"urlPattern`": `"^http://localhost:8080/health\\?.*$`", `"disposition`": `"scanner-limitation`", `"rationale`": `"r`", `"summaryRationale`": `"local-redirect-scanner-limitation`", `"owner`": `"o`", `"reviewBy`": `"2027-06-30`", `"reviewCondition`": `"c`", `"summaryReviewTrigger`": `"local-redirect-handling-changes`" } ] }")
     }
     catch {
         $customCanaryRejected = $_.Exception.Message.Contains('canary')
@@ -1066,7 +1088,7 @@ function Invoke-SelfTest {
     Assert-True ($expired.SuppressedCount -eq 0 -and $expired.UnsuppressedCount -eq 5 -and @($expired.ExpiredSuppressions).Count -eq 3 -and $expired.SuppressionCount -eq 0) 'A disposition past its review-by date must no longer suppress anything.'
 
     $conditional = ConvertTo-ZapSuppressionList -Origin $origin -CanaryUrls @($devCanaryUrl) -SuppressionsJson @'
-{ "suppressions": [ { "pluginId": "6", "environment": "development-authenticated", "urlPattern": "^http://localhost:8080/Account/Login\\?returnUrl=%2FLogin$", "disposition": "scanner-limitation", "parameter": "returnUrl", "confidence": "Low", "evidenceCondition": "empty", "rationale": "fixture", "owner": "@cdcavell", "reviewBy": "2027-06-30", "reviewCondition": "fixture" } ] }
+{ "suppressions": [ { "pluginId": "6", "environment": "development-authenticated", "urlPattern": "^http://localhost:8080/Account/Login\\?returnUrl=%2FLogin$", "disposition": "scanner-limitation", "parameter": "returnUrl", "confidence": "Low", "evidenceCondition": "empty", "rationale": "credential=summary-secret cookie=summary-cookie payload=summary-payload", "summaryRationale": "local-redirect-scanner-limitation", "owner": "@cdcavell", "reviewBy": "2027-06-30", "reviewCondition": "response=summary-response query=summary-query", "summaryReviewTrigger": "local-redirect-handling-changes" } ] }
 '@
     $conditionalReport = @'
 { "site": [ { "@name": "http://localhost:8080", "alerts": [
@@ -1078,6 +1100,7 @@ function Invoke-SelfTest {
     $conditionalMarkdown = ConvertTo-ZapDastMarkdown -Result $conditionalResult -Origin $origin
     Assert-True ($conditionalResult.Passed -and $conditionalResult.Counts.High.Detected -eq 1 -and $conditionalResult.Counts.High.Suppressed -eq 1 -and $conditionalResult.Counts.High.Unsuppressed -eq 0) 'The conditional High example must pass as 1/1/0.'
     Assert-True ($conditionalMarkdown.Contains('category scanner\-limitation') -and -not $conditionalMarkdown.Contains('%2FLogin')) 'Applied disposition output must show the category and redact query values.'
+    Assert-True (-not $conditionalMarkdown.Contains('summary-secret') -and -not $conditionalMarkdown.Contains('summary-cookie') -and -not $conditionalMarkdown.Contains('summary-payload') -and -not $conditionalMarkdown.Contains('summary-response') -and -not $conditionalMarkdown.Contains('summary-query') -and $conditionalMarkdown.Contains('scanner varied a local\-redirect parameter')) 'Free-form rationale and review-condition values must never enter the CI summary; only allowlisted script-owned text may render.'
     foreach ($change in @(
             @{ From = '"param": "returnUrl"'; To = '"param": "other"' },
             @{ From = '"confidence": "1"'; To = '"confidence": "2"' },
@@ -1128,7 +1151,7 @@ function Invoke-SelfTest {
         Set-Content -LiteralPath $reportFile -Value $conditionalReport
         Set-Content -LiteralPath $urlsFile -Value @($origin, $devCanaryUrl)
         Set-Content -LiteralPath $dispositionsFile -Value @'
-{ "suppressions": [ { "pluginId": "6", "environment": "development-authenticated", "urlPattern": "^http://localhost:8080/Account/Login\\?returnUrl=%2FLogin$", "disposition": "scanner-limitation", "parameter": "returnUrl", "confidence": "Low", "evidenceCondition": "empty", "rationale": "fixture", "owner": "@cdcavell", "reviewBy": "2099-01-01", "reviewCondition": "fixture" } ] }
+{ "suppressions": [ { "pluginId": "6", "environment": "development-authenticated", "urlPattern": "^http://localhost:8080/Account/Login\\?returnUrl=%2FLogin$", "disposition": "scanner-limitation", "parameter": "returnUrl", "confidence": "Low", "evidenceCondition": "empty", "rationale": "fixture", "summaryRationale": "local-redirect-scanner-limitation", "owner": "@cdcavell", "reviewBy": "2099-01-01", "reviewCondition": "fixture", "summaryReviewTrigger": "local-redirect-handling-changes" } ] }
 '@
         & pwsh -NoLogo -NoProfile -NonInteractive -File $PSCommandPath -ReportPath $reportFile -UrlListPath $urlsFile -CanaryUrl $devCanaryUrl -SuppressionsPath $dispositionsFile -Environment $fixtureEnvironment -FailOnRisk Medium *> $null
         Assert-True ($LASTEXITCODE -eq 0) 'The process must exit zero for a passing evaluated result.'

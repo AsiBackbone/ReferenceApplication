@@ -453,15 +453,17 @@ environment, a disposition, and a review-by date:
       "urlPattern": "^http://localhost:8080/governance-explorer$",
       "disposition": "acceptable-platform-behavior",
       "rationale": "Why the alert is not a defect here, with the CI runs that show it.",
+      "summaryRationale": "framework-antiforgery-metadata",
       "owner": "@cdcavell",
       "reviewBy": "2027-05-31",
-      "reviewCondition": "When to remove or re-review the entry."
+      "reviewCondition": "When to remove or re-review the entry.",
+      "summaryReviewTrigger": "antiforgery-context-changes"
     }
   ]
 }
 ```
 
-The first eight fields are required. The last three are optional fail-closed scanner conditions:
+The first ten fields are required. The last three are optional fail-closed scanner conditions:
 
 | Field | Rule |
 |:---|:---|
@@ -470,9 +472,11 @@ The first eight fields are required. The last three are optional fail-closed sca
 | `urlPattern` | A regular expression anchored with `^` and `$`, starting with the literal `http://localhost:8080/` and one literal path. Only a query part after `\?` may use regular-expression syntax. Alternation (`\|`), catch-alls, and patterns that match unrelated paths are rejected |
 | `disposition` | `acceptable-platform-behavior` or `scanner-limitation`, from the triage table above. Defects are fixed, not suppressed |
 | `rationale` | Why the alert is not a defect on that URL, with the evidence (CI run IDs) |
+| `summaryRationale` | An allowlisted rationale code resolved by the script to fixed, output-safe summary text |
 | `owner` | A code owner from `.github/CODEOWNERS`, accountable for the review |
 | `reviewBy` | A `yyyy-MM-dd` date. After it, the entry suppresses nothing and the summary lists it until it is renewed or removed |
 | `reviewCondition` | What would make the entry obsolete or require a new review |
+| `summaryReviewTrigger` | An allowlisted review-trigger code resolved by the script to fixed, output-safe summary text |
 | `parameter` | Exact traditional-JSON instance `param` value required for a match |
 | `confidence` | Friendly name for the alert-level numeric confidence: `0` False Positive, `1` Low, `2` Medium, `3` High, or `4` Confirmed |
 | `evidenceCondition` | Only `empty` is supported: instance `evidence` must be present, a string, and empty |
@@ -482,6 +486,11 @@ counts an instance on the canary URL as suppressed even if a pattern slipped thr
 with a missing, empty, or malformed field. `RepositoryControlsTests` pins the same rules, so an invalid entry fails the
 build before any scan runs. Missing scanner fields, unknown or stronger confidence, a different parameter, or new
 evidence cannot establish a conditional match and leave the instance unsuppressed.
+
+The detailed `rationale` and `reviewCondition` remain review evidence in the repository, but the CI summary never
+renders those free-form values. It renders only the script-owned text selected by `summaryRationale` and
+`summaryReviewTrigger`; unknown codes fail the load. This prevents credentials, cookies, payloads, query values, or
+response evidence accidentally placed in narrative review text from reaching the job summary.
 
 Environment selection happens before matching. In particular, the Development rule 10112 governance-explorer
 disposition is neither applied nor reported as unused in the Production-shaped evaluation; repository-control and
