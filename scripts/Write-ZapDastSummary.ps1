@@ -421,6 +421,9 @@ function Get-ZapDastResult {
             }
 
             $pluginId = [string](Get-PropertyValue -InputObject $alert -Name 'pluginid')
+            if ($pluginId -notmatch '^\d+$') {
+                throw 'ZAP alert pluginid must be a numeric rule ID.'
+            }
             $alertName = [string](Get-PropertyValue -InputObject $alert -Name 'name')
             $instances = @(@(Get-PropertyValue -InputObject $alert -Name 'instances') | Where-Object { $null -ne $_ })
             $suppressedCount = 0
@@ -728,6 +731,15 @@ function Invoke-SelfTest {
     Assert-True ($markdown.Contains('Scope guard: **PASSED**')) 'Clean summary must report the scope guard as passed.'
     Assert-True ($markdown.Contains('- Target: `http://localhost:8080` (disposable ReferenceApplication CI host, loopback only)')) 'Summary must name the disposable ReferenceApplication CI host as the target.'
     Assert-True ($markdown.Contains('Content Security Policy \| Test')) 'Summary must escape table pipes in alert names.'
+
+    $invalidPluginIdRejected = $false
+    try {
+        [void](Get-ZapDastResult -ReportJson $cleanReport.Replace('"pluginid": "10049"', '"pluginid": "10049|injected"') -UrlList @($origin) -Origin $origin)
+    }
+    catch {
+        $invalidPluginIdRejected = $_.Exception.Message -ceq 'ZAP alert pluginid must be a numeric rule ID.'
+    }
+    Assert-True $invalidPluginIdRejected 'A report-supplied rule ID with Markdown content must be rejected without echoing it.'
 
     $leakyReport = @'
 {
