@@ -278,10 +278,11 @@ an Informational alert. Triage records it as an intentional fixture, not a findi
 
 The job publishes, for each phase:
 
-* A **job summary** with the environment, authentication state, revision, scanner image digest, ZAP version, scan
-  duration, number of requested URLs, scope-guard and canary results, the baseline dispositions in force for that
-  environment, and alert counts by risk with one row per alert type. Suppressed and unsuppressed instances are counted
-  separately, in total, per risk, and per alert type.
+* Two independent **job summaries**, headed `development-authenticated` and `production-unauthenticated`. Each leads
+  with its target, overall verdict, threshold, and unsuppressed instance count, then reports scope and scanner checks
+  separately. All four severity rows use instance counts, and rule detail includes explicit suppressed, unsuppressed,
+  and scanner-check columns. Applied dispositions show their category and review evidence without exposing sign-in,
+  antiforgery, query, cookie, payload, or response data.
 * An artifact with the JSON and HTML reports, the URL list, and the summary:
   **`dast-reference-development-authenticated`** and **`dast-reference-production-unauthenticated`**. Each is kept
   for 7 days. The Production-shaped artifact is uploaded on both success and failure. The Development artifact is
@@ -452,15 +453,17 @@ environment, a disposition, and a review-by date:
       "urlPattern": "^http://localhost:8080/governance-explorer$",
       "disposition": "acceptable-platform-behavior",
       "rationale": "Why the alert is not a defect here, with the CI runs that show it.",
+      "summaryRationale": "framework-antiforgery-metadata",
       "owner": "@cdcavell",
       "reviewBy": "2027-05-31",
-      "reviewCondition": "When to remove or re-review the entry."
+      "reviewCondition": "When to remove or re-review the entry.",
+      "summaryReviewTrigger": "antiforgery-context-changes"
     }
   ]
 }
 ```
 
-Every field is required:
+The first ten fields are required. The last three are optional fail-closed scanner conditions:
 
 | Field | Rule |
 |:---|:---|
@@ -469,14 +472,30 @@ Every field is required:
 | `urlPattern` | A regular expression anchored with `^` and `$`, starting with the literal `http://localhost:8080/` and one literal path. Only a query part after `\?` may use regular-expression syntax. Alternation (`\|`), catch-alls, and patterns that match unrelated paths are rejected |
 | `disposition` | `acceptable-platform-behavior` or `scanner-limitation`, from the triage table above. Defects are fixed, not suppressed |
 | `rationale` | Why the alert is not a defect on that URL, with the evidence (CI run IDs) |
+| `summaryRationale` | An allowlisted rationale code resolved by the script to fixed, output-safe summary text |
 | `owner` | A code owner from `.github/CODEOWNERS`, accountable for the review |
 | `reviewBy` | A `yyyy-MM-dd` date. After it, the entry suppresses nothing and the summary lists it until it is renewed or removed |
 | `reviewCondition` | What would make the entry obsolete or require a new review |
+| `summaryReviewTrigger` | An allowlisted review-trigger code resolved by the script to fixed, output-safe summary text |
+| `parameter` | Exact traditional-JSON instance `param` value required for a match |
+| `confidence` | Friendly name for the alert-level numeric confidence: `0` False Positive, `1` Low, `2` Medium, `3` High, or `4` Confirmed |
+| `evidenceCondition` | Only `empty` is supported: instance `evidence` must be present, a string, and empty |
 
 No entry may match either canary URL, for any rule. The summary script rejects the whole file if one does, and never
 counts an instance on the canary URL as suppressed even if a pattern slipped through. The script also rejects a file
 with a missing, empty, or malformed field. `RepositoryControlsTests` pins the same rules, so an invalid entry fails the
-build before any scan runs.
+build before any scan runs. Missing scanner fields, unknown or stronger confidence, a different parameter, or new
+evidence cannot establish a conditional match and leave the instance unsuppressed.
+
+The detailed `rationale` and `reviewCondition` remain review evidence in the repository, but the CI summary never
+renders those free-form values. It renders only the script-owned text selected by `summaryRationale` and
+`summaryReviewTrigger`; unknown codes fail the load. This prevents credentials, cookies, payloads, query values, or
+response evidence accidentally placed in narrative review text from reaching the job summary.
+
+Environment selection happens before matching. In particular, the Development rule 10112 governance-explorer
+disposition is neither applied nor reported as unused in the Production-shaped evaluation; repository-control and
+self-test fixtures pin that separation. Only rule 10024 on the exact designated canary is labeled a scanner check, and
+it remains in the Informational totals. Other occurrences are ordinary findings.
 
 The baseline recorded from the stage 1 and stage 2 runs on `main` (runs 46189217263, 46190933894, and 46192101171, plus
 the three stage 1 pull-request runs) is:
@@ -497,6 +516,41 @@ The first active-scan runs (46208045668 for Development, 46210502254 for the Pro
 | Scan | Rule | URL | Decision |
 |:---|:---|:---|:---|
 | Both | 6 Path Traversal (High, Low confidence) | `/Account/Login?returnUrl=%2FLogin` (Development), `/Account/Login?ReturnUrl=%2FLogin` (Production-shaped, from the challenge redirect) | Scanner limitation. The rule tried the URL's own file name as `returnUrl` on the seeded non-local return URL. `AccountController.Login` only validates `returnUrl` with `Url.IsLocalUrl`, answering `400` for the non-local seed and `200` for a local path, and never reads a file from it. The rule read that validation difference as file inclusion. Suppressed for each exact URL in its own scan only |
+
+The rule 6 entries additionally require their environment's exact parameter spelling, Low confidence, and a present
+empty evidence field. A passing environment summary can therefore show `High | 1 | 1 | 0`; a second unmatched High
+instance renders `High | 2 | 1 | 1`, reports one unsuppressed instance at the Medium threshold, and fails. A no-alert
+report renders zero for all four severities but still fails when its scanner check is missing.
+
+Passing summary excerpt:
+
+```text
+OWASP ZAP DAST gate: development-authenticated
+Overall gate verdict: PASSED
+Configured threshold: Medium
+Unsuppressed instances at or above threshold: 0
+Scope guard: PASSED
+Scanner check: DETECTED
+High | 1 | 1 | 0
+Medium | 0 | 0 | 0
+Low | 0 | 0 | 0
+Informational | 9 | 7 | 2
+```
+
+Failing summary excerpt for a second unmatched High instance:
+
+```text
+OWASP ZAP DAST gate: development-authenticated
+Overall gate verdict: FAILED
+Configured threshold: Medium
+Unsuppressed instances at or above threshold: 1
+Scope guard: PASSED
+Scanner check: DETECTED
+High | 2 | 1 | 1
+Medium | 0 | 0 | 0
+Low | 0 | 0 | 0
+Informational | 9 | 7 | 2
+```
 
 #### Adding or changing a disposition
 

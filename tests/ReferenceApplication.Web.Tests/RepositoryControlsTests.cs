@@ -441,7 +441,10 @@ public sealed partial class RepositoryControlsTests
         const string origin = "http://localhost:8080/";
         string[] environments = ["production-unauthenticated", "development-authenticated"];
         string[] dispositions = ["acceptable-platform-behavior", "scanner-limitation"];
-        string[] fields = ["pluginId", "environment", "urlPattern", "disposition", "rationale", "owner", "reviewBy", "reviewCondition"];
+        string[] summaryRationales = ["framework-antiforgery-metadata", "passive-canary-form-replay", "local-redirect-scanner-limitation"];
+        string[] summaryReviewTriggers = ["antiforgery-context-changes", "canary-form-processing-changes", "local-redirect-handling-changes"];
+        string[] requiredFields = ["pluginId", "environment", "urlPattern", "disposition", "rationale", "summaryRationale", "owner", "reviewBy", "reviewCondition", "summaryReviewTrigger"];
+        string[] optionalFields = ["parameter", "confidence", "evidenceCondition"];
         string[] canaryUrls =
         [
             "http://localhost:8080/Account/Login?password=zap-passive-canary",
@@ -463,7 +466,9 @@ public sealed partial class RepositoryControlsTests
         foreach (JsonElement entry in entries)
         {
             Assert.Equal(JsonValueKind.Object, entry.ValueKind);
-            Assert.Equal(fields.Order(StringComparer.Ordinal), entry.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+            string[] names = [.. entry.EnumerateObject().Select(property => property.Name)];
+            Assert.All(requiredFields, field => Assert.Contains(field, names));
+            Assert.All(names, field => Assert.Contains(field, requiredFields.Concat(optionalFields)));
             Assert.All(entry.EnumerateObject(), property =>
             {
                 Assert.Equal(JsonValueKind.String, property.Value.ValueKind);
@@ -476,6 +481,8 @@ public sealed partial class RepositoryControlsTests
             Assert.Matches(ZapPluginIdRegex(), pluginId);
             Assert.Contains(environment, environments);
             Assert.Contains(entry.GetProperty("disposition").GetString(), dispositions);
+            Assert.Contains(entry.GetProperty("summaryRationale").GetString(), summaryRationales);
+            Assert.Contains(entry.GetProperty("summaryReviewTrigger").GetString(), summaryReviewTriggers);
             Assert.True(keys.Add($"{pluginId} {environment} {pattern}"), $"Duplicate disposition for rule {pluginId} in {environment}: {pattern}");
 
             // Justified, owned, and dated: a real explanation, an owner from CODEOWNERS, and a calendar review-by date.
@@ -496,6 +503,26 @@ public sealed partial class RepositoryControlsTests
             // The canary can never be suppressed, for any rule.
             Assert.All(canaryUrls, canary => Assert.False(regex.IsMatch(canary), $"Rule {pluginId} {pattern} matches the passive-scan canary {canary}."));
         }
+
+        JsonElement[] governanceExplorerDispositions =
+        [
+            .. entries.Where(entry =>
+                entry.GetProperty("pluginId").GetString() == "10112" &&
+                entry.GetProperty("urlPattern").GetString()!.Contains("governance-explorer", StringComparison.Ordinal)),
+        ];
+        Assert.NotEmpty(governanceExplorerDispositions);
+        Assert.All(governanceExplorerDispositions, entry =>
+            Assert.Equal("development-authenticated", entry.GetProperty("environment").GetString()));
+        Assert.DoesNotContain(entries, entry =>
+            entry.GetProperty("pluginId").GetString() == "10112" &&
+            entry.GetProperty("environment").GetString() == "production-unauthenticated");
+
+        Assert.All(entries.Where(entry => entry.GetProperty("pluginId").GetString() == "6"), entry =>
+        {
+            Assert.Equal("Low", entry.GetProperty("confidence").GetString());
+            Assert.Equal("empty", entry.GetProperty("evidenceCondition").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(entry.GetProperty("parameter").GetString()));
+        });
 
         // Both scans apply the file for their own environment and gate on unsuppressed Medium and High alerts (stage 5).
         string workflow = RepositoryFiles.ReadAllText(_ciWorkflowPath);

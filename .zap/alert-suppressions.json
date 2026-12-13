@@ -5,20 +5,24 @@
       "environment": "development-authenticated",
       "urlPattern": "^http://localhost:8080/governance-explorer$",
       "disposition": "acceptable-platform-behavior",
-      "rationale": "Informational rule 10112 (Session Management Response Identified) reports the ASP.NET Core antiforgery cookie (.AspNetCore.Antiforgery.<id>) that the explorer's demo sign-in, database reset and governance forms need. It is a per-browser CSRF token, not a session identifier, and the authentication cookie is not reported. Seen identically on main runs 46190933894 and 46192101171.",
+      "rationale": "Informational rule 10112 (Session Management Response Identified) reports reviewed framework CSRF-protection metadata required by the explorer forms. It is not an authentication session identifier, and no authentication secret is reported. Seen identically on main runs 46190933894 and 46192101171.",
+      "summaryRationale": "framework-antiforgery-metadata",
       "owner": "@cdcavell",
       "reviewBy": "2027-05-31",
-      "reviewCondition": "Remove when the alert no longer appears, and re-review if the rule reports any cookie other than the antiforgery cookie on this URL or the explorer stops using antiforgery-protected forms."
+      "reviewCondition": "Remove when the alert no longer appears, and re-review if the rule reports any cookie other than the antiforgery cookie on this URL or the explorer stops using antiforgery-protected forms.",
+      "summaryReviewTrigger": "antiforgery-context-changes"
     },
     {
       "pluginId": "10112",
       "environment": "development-authenticated",
       "urlPattern": "^http://localhost:8080/Account/Login$",
       "disposition": "acceptable-platform-behavior",
-      "rationale": "Informational rule 10112 reports the same ASP.NET Core antiforgery cookie on the Development sign-in page, which renders the antiforgery-protected demo identity form. The Production-shaped host does not raise this alert. Seen identically on runs 46190933894 and 46192101171.",
+      "rationale": "Informational rule 10112 reports reviewed framework CSRF-protection metadata required by the Development identity form. It is not an authentication session identifier. The Production-shaped host does not raise this alert. Seen identically on runs 46190933894 and 46192101171.",
+      "summaryRationale": "framework-antiforgery-metadata",
       "owner": "@cdcavell",
       "reviewBy": "2027-05-31",
-      "reviewCondition": "Remove when the alert no longer appears, and re-review if the rule reports any cookie other than the antiforgery cookie on this URL or the demo identity form changes."
+      "reviewCondition": "Remove when the alert no longer appears, and re-review if the rule reports any cookie other than the antiforgery cookie on this URL or the demo identity form changes.",
+      "summaryReviewTrigger": "antiforgery-context-changes"
     },
     {
       "pluginId": "10024",
@@ -26,29 +30,41 @@
       "urlPattern": "^http://localhost:8080/governance-explorer\\?.+&password=zap-passive-canary(?:&.*)?$",
       "disposition": "scanner-limitation",
       "rationale": "Informational rule 10024 fires on the passive-scan canary's own synthetic value after the spider parses the explorer's script-driven forms on the canary page and requests them as GET URLs that keep the canary query. The explorer GET action takes no parameters, so these URLs change nothing. The pattern requires the literal canary value after another parameter, so the canary URL itself and any other password-like parameter stay unsuppressed. Four stable instances on runs 46190933894 and 46192101171.",
+      "summaryRationale": "passive-canary-form-replay",
       "owner": "@cdcavell",
       "reviewBy": "2027-05-31",
-      "reviewCondition": "Remove when the canary moves to a page without forms, the explorer forms gain an explicit method and action, or the plan stops the spider from processing forms."
+      "reviewCondition": "Remove when the canary moves to a page without forms, the explorer forms gain an explicit method and action, or the plan stops the spider from processing forms.",
+      "summaryReviewTrigger": "canary-form-processing-changes"
     },
     {
       "pluginId": "6",
       "environment": "development-authenticated",
       "urlPattern": "^http://localhost:8080/Account/Login\\?returnUrl=%2FLogin$",
       "disposition": "scanner-limitation",
-      "rationale": "Active rule 6 (Path Traversal, Low confidence) tries the URL's own file name in a parameter: on the seeded /Account/Login?returnUrl=https%3A%2F%2Fexample.invalid%2F it sent returnUrl=/Login. AccountController.Login only checks returnUrl with Url.IsLocalUrl, answering 400 for the non-local seed and 200 for a local path, and renders it HTML-encoded in the form; it never reads a file or path from it. The rule read that validation difference as file inclusion. One instance on CI run 46208045668.",
+      "parameter": "returnUrl",
+      "confidence": "Low",
+      "evidenceCondition": "empty",
+      "rationale": "Active rule 6 (Path Traversal, Low confidence) varied the reviewed redirect parameter. AccountController.Login only validates it with Url.IsLocalUrl and renders it HTML-encoded in the form; it never reads a file or path from it. The rule read that validation difference as file inclusion. One instance on CI run 46208045668.",
+      "summaryRationale": "local-redirect-scanner-limitation",
       "owner": "@cdcavell",
       "reviewBy": "2027-05-31",
-      "reviewCondition": "Remove when the alert no longer appears. Re-review if Login, or anything else, starts using returnUrl for anything but local-redirect validation and the form value, or if rule 6 reports another URL or parameter."
+      "reviewCondition": "Remove when the alert no longer appears. Re-review if Login, or anything else, starts using returnUrl for anything but local-redirect validation and the form value, or if rule 6 reports another URL or parameter.",
+      "summaryReviewTrigger": "local-redirect-handling-changes"
     },
     {
       "pluginId": "6",
       "environment": "production-unauthenticated",
       "urlPattern": "^http://localhost:8080/Account/Login\\?ReturnUrl=%2FLogin$",
       "disposition": "scanner-limitation",
-      "rationale": "Active rule 6 (Path Traversal, Low confidence) tried the URL's own file name as ReturnUrl on the login page that the anonymous challenge redirects to, sending ReturnUrl=/Login. AccountController.Login binds the parameter case-insensitively and only checks it with Url.IsLocalUrl, answering 400 for a non-local value and 200 for a local path, and renders it HTML-encoded in the form; it never reads a file or path from it. Same false positive as the Development entry (run 46208045668). One instance on CI run 46210502254.",
+      "parameter": "ReturnUrl",
+      "confidence": "Low",
+      "evidenceCondition": "empty",
+      "rationale": "Active rule 6 (Path Traversal, Low confidence) varied the reviewed redirect parameter on the anonymous login challenge. AccountController.Login binds it case-insensitively, validates it with Url.IsLocalUrl, and renders it HTML-encoded in the form; it never reads a file or path from it. Same false positive as the Development entry (run 46208045668). One instance on CI run 46210502254.",
+      "summaryRationale": "local-redirect-scanner-limitation",
       "owner": "@cdcavell",
       "reviewBy": "2027-05-31",
-      "reviewCondition": "Remove when the alert no longer appears. Re-review if Login, or anything else, starts using ReturnUrl for anything but local-redirect validation and the form value, or if rule 6 reports another URL or parameter."
+      "reviewCondition": "Remove when the alert no longer appears. Re-review if Login, or anything else, starts using ReturnUrl for anything but local-redirect validation and the form value, or if rule 6 reports another URL or parameter.",
+      "summaryReviewTrigger": "local-redirect-handling-changes"
     }
   ]
 }
