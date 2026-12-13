@@ -60,6 +60,32 @@ $script:RiskNames = [ordered]@{
     '1' = 'Low'
     '0' = 'Informational'
 }
+$script:ConfidenceNames = [ordered]@{ '0' = 'False Positive'; '1' = 'Low'; '2' = 'Medium'; '3' = 'High'; '4' = 'Confirmed' }
+
+function ConvertTo-MarkdownText {
+    param([AllowEmptyString()][string]$Text)
+    $escaped = [regex]::Replace(($Text -replace '[\r\n]+', ' '), '([\\`*_{}\[\]()#+\-.!|>])', '\$1')
+    return [Net.WebUtility]::HtmlEncode($escaped)
+}
+
+function Get-SafeUrlDisplay {
+    param([AllowEmptyString()][string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return '(missing URL)' }
+    $uri = $null
+    if ([uri]::TryCreate($Url.Trim(), [UriKind]::Absolute, [ref]$uri)) {
+        $authority = if ($uri.IsDefaultPort) { $uri.Host } else { "$($uri.Host):$($uri.Port)" }
+        $path = if ($uri.AbsolutePath -ceq '/') { '/' } else { '/<path-redacted>' }
+        return "$($uri.Scheme)://$authority$path" + $(if ([string]::IsNullOrEmpty($uri.Query)) { '' } else { '?<redacted>' })
+    }
+    return '(invalid URL redacted)'
+}
+
+function Get-SafeSuppressionScope {
+    param([Parameter(Mandatory = $true)][string]$Pattern)
+    $queryStart = $Pattern.IndexOf('\?', [StringComparison]::Ordinal)
+    if ($queryStart -lt 0) { return $Pattern }
+    return $Pattern.Substring(0, $queryStart) + '$ (query constrained; values omitted)'
+}
 
 function Test-InAllowedOrigin {
     param(
@@ -157,11 +183,12 @@ function ConvertTo-ZapSuppressionList {
             throw "$label must be an object with pluginId, environment, urlPattern, disposition, rationale, owner, reviewBy, and reviewCondition."
         }
 
-        # Exactly these fields, each a non-empty JSON string. Values are never coerced, so the loader and
+        # Required and optional fields are non-empty JSON strings. Values are never coerced, so the loader and
         # RepositoryControlsTests enforce the same format.
         $requiredFields = @('pluginId', 'environment', 'urlPattern', 'disposition', 'rationale', 'owner', 'reviewBy', 'reviewCondition')
+        $optionalFields = @('parameter', 'confidence', 'evidenceCondition')
         foreach ($property in $entry.PSObject.Properties) {
-            if ($requiredFields -cnotcontains $property.Name) {
+            if (@($requiredFields + $optionalFields) -cnotcontains $property.Name) {
                 throw "$label has unknown field '$($property.Name)'."
             }
         }
@@ -191,6 +218,16 @@ function ConvertTo-ZapSuppressionList {
             $values[$field] = $value.Trim()
         }
 
+        foreach ($field in $optionalFields) {
+            $property = $entry.PSObject.Properties[$field]
+            if ($null -ne $property) {
+                if ($property.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($property.Value)) {
+                    throw "$label optional field '$field' must be a non-empty JSON string when present."
+                }
+                $values[$field] = $property.Value.Trim()
+            }
+        }
+
         if ($values.pluginId -notmatch '^\d+$') {
             throw "$label has non-numeric pluginId '$($values.pluginId)'."
         }
@@ -201,6 +238,12 @@ function ConvertTo-ZapSuppressionList {
 
         if ($script:SuppressionDispositions -cnotcontains $values.disposition) {
             throw "$label disposition must be one of $($script:SuppressionDispositions -join ', '): '$($values.disposition)'."
+        }
+        if ($values.ContainsKey('confidence') -and $script:ConfidenceNames.Values -cnotcontains $values.confidence) {
+            throw "$label confidence must be one of $($script:ConfidenceNames.Values -join ', '): '$($values.confidence)'."
+        }
+        if ($values.ContainsKey('evidenceCondition') -and $values.evidenceCondition -cne 'empty') {
+            throw "$label evidenceCondition must be 'empty'."
         }
 
         $reviewBy = [datetime]::MinValue
@@ -274,6 +317,9 @@ function ConvertTo-ZapSuppressionList {
                 Owner           = $values.owner
                 ReviewBy        = $reviewBy.Date
                 ReviewCondition = $values.reviewCondition
+                Parameter       = if ($values.ContainsKey('parameter')) { $values.parameter } else { $null }
+                Confidence      = if ($values.ContainsKey('confidence')) { $values.confidence } else { $null }
+                EvidenceCondition = if ($values.ContainsKey('evidenceCondition')) { $values.evidenceCondition } else { $null }
             })
         $index++
     }
@@ -336,13 +382,13 @@ function Get-ZapDastResult {
     $alerts = [System.Collections.Generic.List[object]]::new()
     $counts = [ordered]@{}
     foreach ($riskName in $script:RiskNames.Values) {
-        $counts[$riskName] = 0
+        $counts[$riskName] = [pscustomobject]@{ Detected = 0; Suppressed = 0; Unsuppressed = 0 }
     }
 
     foreach ($site in @($sites)) {
         $siteName = [string](Get-PropertyValue -InputObject $site -Name '@name')
         if (-not (Test-InAllowedOrigin -Url $siteName -Origin $Origin)) {
-            [void]$scopeViolations.Add("report site: $siteName")
+            [void]$scopeViolations.Add("report site: $(Get-SafeUrlDisplay -Url $siteName)")
         }
 
         foreach ($alert in @(Get-PropertyValue -InputObject $site -Name 'alerts')) {
@@ -360,16 +406,18 @@ function Get-ZapDastResult {
             $alertName = [string](Get-PropertyValue -InputObject $alert -Name 'name')
             $instances = @(@(Get-PropertyValue -InputObject $alert -Name 'instances') | Where-Object { $null -ne $_ })
             $suppressedCount = 0
+            $scannerCheckCount = 0
             foreach ($instance in $instances) {
                 $uri = [string](Get-PropertyValue -InputObject $instance -Name 'uri')
                 if (-not (Test-InAllowedOrigin -Url $uri -Origin $Origin)) {
-                    [void]$scopeViolations.Add("alert instance: $uri")
+                    [void]$scopeViolations.Add("alert instance: $(Get-SafeUrlDisplay -Url $uri)")
                 }
 
                 $onCanaryUrl = -not [string]::IsNullOrWhiteSpace($CanaryUrl) -and
                     [string]::Equals($uri.Trim(), $CanaryUrl.Trim(), [System.StringComparison]::OrdinalIgnoreCase)
                 if ($onCanaryUrl -and $pluginId -eq $CanaryPluginId) {
                     $canaryDetected = $true
+                    $scannerCheckCount++
                 }
 
                 # Defense in depth: the loader already rejects patterns that match a canary URL.
@@ -378,11 +426,26 @@ function Get-ZapDastResult {
                 }
 
                 foreach ($suppression in $Suppressions) {
-                    if ($suppression.PluginId -eq $pluginId -and $suppression.Regex.IsMatch($uri.Trim())) {
-                        $suppressionMatches[$suppression.Index]++
-                        $suppressedCount++
-                        break
+                    if ($suppression.PluginId -ne $pluginId -or -not $suppression.Regex.IsMatch($uri.Trim())) { continue }
+                    $requiredParameter = Get-PropertyValue -InputObject $suppression -Name 'Parameter'
+                    $requiredConfidence = Get-PropertyValue -InputObject $suppression -Name 'Confidence'
+                    $evidenceCondition = Get-PropertyValue -InputObject $suppression -Name 'EvidenceCondition'
+                    if ($null -ne $requiredParameter) {
+                        $parameter = $instance.PSObject.Properties['param']
+                        if ($null -eq $parameter -or $parameter.Value -isnot [string] -or [string]$parameter.Value -cne $requiredParameter) { continue }
                     }
+                    if ($null -ne $requiredConfidence) {
+                        $confidence = $alert.PSObject.Properties['confidence']
+                        $confidenceName = if ($null -eq $confidence) { $null } else { $script:ConfidenceNames[[string]$confidence.Value] }
+                        if ($null -eq $confidenceName -or $confidenceName -cne $requiredConfidence) { continue }
+                    }
+                    if ($evidenceCondition -ceq 'empty') {
+                        $evidence = $instance.PSObject.Properties['evidence']
+                        if ($null -eq $evidence -or $evidence.Value -isnot [string] -or -not [string]::IsNullOrEmpty([string]$evidence.Value)) { continue }
+                    }
+                    $suppressionMatches[$suppression.Index]++
+                    $suppressedCount++
+                    break
                 }
             }
 
@@ -405,7 +468,9 @@ function Get-ZapDastResult {
                     })
             }
 
-            $counts[$riskName]++
+            $counts[$riskName].Detected += $totalInstances
+            $counts[$riskName].Suppressed += $suppressedCount
+            $counts[$riskName].Unsuppressed += $unsuppressedCount
             $alerts.Add([pscustomobject]@{
                     RiskCode     = [int]$riskCode
                     Risk         = $riskName
@@ -414,6 +479,7 @@ function Get-ZapDastResult {
                     Instances    = $totalInstances
                     Suppressed   = $suppressedCount
                     Unsuppressed = $unsuppressedCount
+                    ScannerChecks = $scannerCheckCount
                 })
         }
     }
@@ -424,12 +490,15 @@ function Get-ZapDastResult {
         }
 
         if (-not (Test-InAllowedOrigin -Url $line -Origin $Origin)) {
-            [void]$scopeViolations.Add("requested URL: $($line.Trim())")
+            [void]$scopeViolations.Add("requested URL: $(Get-SafeUrlDisplay -Url $line.Trim())")
         }
     }
 
     $sortedAlerts = @($alerts | Sort-Object -Property @{ Expression = 'RiskCode'; Descending = $true }, PluginId, Name)
 
+    $unsuppressedAtThreshold = 0
+    foreach ($violation in $gateViolations) { $unsuppressedAtThreshold += $violation.Unsuppressed }
+    $passed = $scopeViolations.Count -eq 0 -and ([string]::IsNullOrWhiteSpace($CanaryUrl) -or $canaryDetected) -and $gateViolations.Count -eq 0
     return [pscustomobject]@{
         ZapVersion        = [string](Get-PropertyValue -InputObject $report -Name '@version')
         Counts            = $counts
@@ -441,12 +510,15 @@ function Get-ZapDastResult {
         CanaryDetected    = $canaryDetected
         FailOnRisk        = $FailOnRisk
         GateViolations    = @($gateViolations)
+        UnsuppressedAtThreshold = $unsuppressedAtThreshold
+        Passed            = $passed
         Environment       = $Environment
         InstanceCount     = $totalInstanceCount
         SuppressedCount   = $suppressedInstanceCount
         UnsuppressedCount = $totalInstanceCount - $suppressedInstanceCount
         SuppressionCount  = @($Suppressions).Count
         UnusedSuppressions = @($Suppressions | Where-Object { $suppressionMatches[$_.Index] -eq 0 })
+        AppliedSuppressions = @($Suppressions | Where-Object { $suppressionMatches[$_.Index] -gt 0 } | ForEach-Object { [pscustomobject]@{ Suppression = $_; Matched = $suppressionMatches[$_.Index] } })
         ExpiredSuppressions = $expiredSuppressions
     }
 }
@@ -459,32 +531,30 @@ function ConvertTo-ZapDastMarkdown {
 
     $enforcing = $Result.FailOnRisk -ne 'None'
     $builder = [System.Text.StringBuilder]::new()
-    if ($enforcing) {
-        [void]$builder.AppendLine("### OWASP ZAP DAST (fails on unsuppressed $($Result.FailOnRisk) or higher)")
-    }
-    else {
-        [void]$builder.AppendLine('### OWASP ZAP DAST (report-only)')
-    }
+    [void]$builder.AppendLine("### OWASP ZAP DAST gate: $(ConvertTo-MarkdownText -Text $Result.Environment)")
     [void]$builder.AppendLine()
-    [void]$builder.AppendLine("- Target: ``$Origin`` (disposable ReferenceApplication CI host, loopback only)")
+    [void]$builder.AppendLine("- Target: ``$(ConvertTo-MarkdownText -Text $Origin)`` (disposable ReferenceApplication CI host, loopback only)")
+    [void]$builder.AppendLine("- Overall gate verdict: **$(if ($Result.Passed) { 'PASSED' } else { 'FAILED' })**")
+    [void]$builder.AppendLine("- Configured threshold: **$($Result.FailOnRisk)**")
+    [void]$builder.AppendLine("- Unsuppressed instances at or above threshold: **$($Result.UnsuppressedAtThreshold)**")
     if (-not [string]::IsNullOrWhiteSpace($Result.ZapVersion)) {
         [void]$builder.AppendLine("- ZAP version: $($Result.ZapVersion)")
     }
 
     [void]$builder.AppendLine("- Requested URLs: $($Result.RequestedUrlCount)")
     if ($Result.ScopeViolations.Count -eq 0) {
-        [void]$builder.AppendLine('- Scope guard: passed (no URL outside the authorized origin)')
+        [void]$builder.AppendLine('- Scope guard: **PASSED** (no URL outside the authorized origin)')
     }
     else {
-        [void]$builder.AppendLine("- Scope guard: **failed** ($($Result.ScopeViolations.Count) out-of-scope URL(s))")
+        [void]$builder.AppendLine("- Scope guard: **FAILED** ($($Result.ScopeViolations.Count) out-of-scope URL(s))")
     }
 
     if (-not [string]::IsNullOrWhiteSpace($Result.CanaryUrl)) {
         if ($Result.CanaryDetected) {
-            [void]$builder.AppendLine("- Passive-scan canary: detected (rule $($Result.CanaryPluginId) on the canary URL)")
+            [void]$builder.AppendLine("- Scanner check: **DETECTED** (rule $($Result.CanaryPluginId) on the designated canary)")
         }
         else {
-            [void]$builder.AppendLine("- Passive-scan canary: **missing** (rule $($Result.CanaryPluginId) did not fire on the canary URL)")
+            [void]$builder.AppendLine("- Scanner check: **MISSING** (rule $($Result.CanaryPluginId) did not fire on the designated canary)")
         }
     }
 
@@ -504,26 +574,34 @@ function ConvertTo-ZapDastMarkdown {
     [void]$builder.AppendLine("- Baseline dispositions ($environmentLabel): $($Result.SuppressionCount) in force, $unusedCount unused, $expiredCount past review-by date")
     [void]$builder.AppendLine("- Alert instances: $($Result.InstanceCount) total, $($Result.SuppressedCount) suppressed, $($Result.UnsuppressedCount) unsuppressed")
     [void]$builder.AppendLine()
-    [void]$builder.AppendLine('| Risk | Alert types | Suppressed instances | Unsuppressed instances |')
+    [void]$builder.AppendLine('| Risk | Detected | Suppressed | Unsuppressed |')
     [void]$builder.AppendLine('|:---|---:|---:|---:|')
     foreach ($entry in $Result.Counts.GetEnumerator()) {
-        $riskSuppressed = 0
-        $riskUnsuppressed = 0
-        foreach ($alert in @($Result.Alerts | Where-Object { $_.Risk -eq $entry.Key })) {
-            $riskSuppressed += $alert.Suppressed
-            $riskUnsuppressed += $alert.Unsuppressed
-        }
-
-        [void]$builder.AppendLine("| $($entry.Key) | $($entry.Value) | $riskSuppressed | $riskUnsuppressed |")
+        [void]$builder.AppendLine("| $($entry.Key) | $($entry.Value.Detected) | $($entry.Value.Suppressed) | $($entry.Value.Unsuppressed) |")
     }
 
     if ($Result.Alerts.Count -gt 0) {
         [void]$builder.AppendLine()
-        [void]$builder.AppendLine('| Risk | Rule | Alert | Instances | Suppressed | Unsuppressed |')
-        [void]$builder.AppendLine('|:---|:---|:---|---:|---:|---:|')
+        [void]$builder.AppendLine('| Risk | Rule | Alert | Instances | Suppressed | Unsuppressed | Scanner check |')
+        [void]$builder.AppendLine('|:---|:---|:---|---:|---:|---:|---:|')
         foreach ($alert in $Result.Alerts) {
-            $name = ($alert.Name -replace '\|', '\|') -replace '[\r\n]+', ' '
-            [void]$builder.AppendLine("| $($alert.Risk) | $($alert.PluginId) | $name | $($alert.Instances) | $($alert.Suppressed) | $($alert.Unsuppressed) |")
+            $name = ConvertTo-MarkdownText -Text $alert.Name
+            [void]$builder.AppendLine("| $($alert.Risk) | $($alert.PluginId) | $name | $($alert.Instances) | $($alert.Suppressed) | $($alert.Unsuppressed) | $($alert.ScannerChecks) |")
+        }
+    }
+
+    if ($Result.AppliedSuppressions.Count -gt 0) {
+        [void]$builder.AppendLine()
+        [void]$builder.AppendLine('Applied reviewed dispositions:')
+        foreach ($applied in $Result.AppliedSuppressions) {
+            $suppression = $applied.Suppression
+            $scope = ConvertTo-MarkdownText -Text (Get-SafeSuppressionScope -Pattern $suppression.UrlPattern)
+            $conditions = @()
+            if ($null -ne $suppression.Parameter) { $conditions += "parameter must remain $(ConvertTo-MarkdownText -Text $suppression.Parameter)" }
+            if ($null -ne $suppression.Confidence) { $conditions += "confidence must remain $(ConvertTo-MarkdownText -Text $suppression.Confidence)" }
+            if ($suppression.EvidenceCondition -ceq 'empty') { $conditions += 'evidence must remain present and empty' }
+            $conditionText = if ($conditions.Count -gt 0) { " Conditions: $($conditions -join '; ')." } else { '' }
+            [void]$builder.AppendLine("- Rule $($suppression.PluginId), category $(ConvertTo-MarkdownText -Text $suppression.Disposition), ``$scope``: $($applied.Matched) instance(s) suppressed. Rationale: $(ConvertTo-MarkdownText -Text $suppression.Rationale) Owner: $(ConvertTo-MarkdownText -Text $suppression.Owner); review by $($suppression.ReviewBy.ToString('yyyy-MM-dd')). Review trigger: $(ConvertTo-MarkdownText -Text $suppression.ReviewCondition)$conditionText")
         }
     }
 
@@ -532,7 +610,7 @@ function ConvertTo-ZapDastMarkdown {
         [void]$builder.AppendLine('Alerts failing the gate:')
         [void]$builder.AppendLine()
         foreach ($violation in $Result.GateViolations) {
-            $name = ($violation.Name -replace '[\r\n]+', ' ')
+            $name = ConvertTo-MarkdownText -Text $violation.Name
             [void]$builder.AppendLine("- $($violation.Risk) rule $($violation.PluginId) ($name): $($violation.Unsuppressed) unsuppressed instance(s)")
         }
     }
@@ -542,7 +620,7 @@ function ConvertTo-ZapDastMarkdown {
         [void]$builder.AppendLine('Unused dispositions (review and remove when the review condition is met):')
         [void]$builder.AppendLine()
         foreach ($suppression in $Result.UnusedSuppressions) {
-            [void]$builder.AppendLine("- rule $($suppression.PluginId) ``$($suppression.UrlPattern)`` (owner: $($suppression.Owner))")
+            [void]$builder.AppendLine("- rule $($suppression.PluginId) ``$(ConvertTo-MarkdownText -Text (Get-SafeSuppressionScope -Pattern $suppression.UrlPattern))`` (owner: $(ConvertTo-MarkdownText -Text $suppression.Owner))")
         }
     }
 
@@ -551,7 +629,7 @@ function ConvertTo-ZapDastMarkdown {
         [void]$builder.AppendLine('Dispositions past their review-by date (no longer applied; review, then renew or remove):')
         [void]$builder.AppendLine()
         foreach ($suppression in $Result.ExpiredSuppressions) {
-            [void]$builder.AppendLine("- rule $($suppression.PluginId) ``$($suppression.UrlPattern)`` (owner: $($suppression.Owner), review by $($suppression.ReviewBy.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)))")
+            [void]$builder.AppendLine("- rule $($suppression.PluginId) ``$(ConvertTo-MarkdownText -Text (Get-SafeSuppressionScope -Pattern $suppression.UrlPattern))`` (owner: $(ConvertTo-MarkdownText -Text $suppression.Owner), review by $($suppression.ReviewBy.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)))")
         }
     }
 
@@ -560,7 +638,7 @@ function ConvertTo-ZapDastMarkdown {
         [void]$builder.AppendLine('Out-of-scope URLs:')
         [void]$builder.AppendLine()
         foreach ($violation in $Result.ScopeViolations) {
-            [void]$builder.AppendLine("- ``$violation``")
+            [void]$builder.AppendLine("- $(ConvertTo-MarkdownText -Text $violation)")
         }
     }
 
@@ -621,13 +699,13 @@ function Invoke-SelfTest {
 '@
     $clean = Get-ZapDastResult -ReportJson $cleanReport -UrlList @('http://localhost:8080/', 'http://localhost:8080/robots.txt', '') -Origin $origin
     Assert-True ($clean.ScopeViolations.Count -eq 0) 'Clean report must have no scope violations.'
-    Assert-True ($clean.Counts['Medium'] -eq 1) 'Clean report must count one Medium alert type.'
-    Assert-True ($clean.Counts['Informational'] -eq 1) 'Clean report must count one Informational alert type.'
-    Assert-True ($clean.Counts['High'] -eq 0) 'Clean report must count zero High alert types.'
+    Assert-True ($clean.Counts['Medium'].Detected -eq 1) 'Clean report must count one Medium instance.'
+    Assert-True ($clean.Counts['Informational'].Detected -eq 2) 'Clean report must count two Informational instances.'
+    Assert-True ($clean.Counts['High'].Detected -eq 0) 'Clean report must count zero High instances.'
     Assert-True ($clean.Alerts[0].Risk -eq 'Medium') 'Alerts must be ordered by descending risk.'
     Assert-True ($clean.RequestedUrlCount -eq 2) 'Blank URL-list lines must be ignored.'
     $markdown = ConvertTo-ZapDastMarkdown -Result $clean -Origin $origin
-    Assert-True ($markdown.Contains('Scope guard: passed')) 'Clean summary must report the scope guard as passed.'
+    Assert-True ($markdown.Contains('Scope guard: **PASSED**')) 'Clean summary must report the scope guard as passed.'
     Assert-True ($markdown.Contains('- Target: `http://localhost:8080` (disposable ReferenceApplication CI host, loopback only)')) 'Summary must name the disposable ReferenceApplication CI host as the target.'
     Assert-True ($markdown.Contains('Content Security Policy \| Test')) 'Summary must escape table pipes in alert names.'
 
@@ -642,7 +720,7 @@ function Invoke-SelfTest {
 '@
     $leaky = Get-ZapDastResult -ReportJson $leakyReport -UrlList @('https://cdn.example.net/x.js') -Origin $origin
     Assert-True ($leaky.ScopeViolations.Count -eq 3) "Leaky report must report 3 scope violations, found $($leaky.ScopeViolations.Count)."
-    Assert-True ((ConvertTo-ZapDastMarkdown -Result $leaky -Origin $origin).Contains('Scope guard: **failed**')) 'Leaky summary must report failure.'
+    Assert-True ((ConvertTo-ZapDastMarkdown -Result $leaky -Origin $origin).Contains('Scope guard: **FAILED**')) 'Leaky summary must report failure.'
 
     foreach ($invalid in @('not json', '{ "@version": "2.17.0" }', '{ "site": [ { "@name": "http://localhost:8080", "alerts": [ { "riskcode": "9" } ] } ] }')) {
         $threw = $false
@@ -669,11 +747,11 @@ function Invoke-SelfTest {
 '@
     $withCanary = Get-ZapDastResult -ReportJson $canaryReport -Origin $origin -CanaryUrl $canaryUrl
     Assert-True $withCanary.CanaryDetected 'Canary alert on the canary URL must be detected.'
-    Assert-True ((ConvertTo-ZapDastMarkdown -Result $withCanary -Origin $origin).Contains('Passive-scan canary: detected')) 'Summary must report a detected canary.'
+    Assert-True ((ConvertTo-ZapDastMarkdown -Result $withCanary -Origin $origin).Contains('Scanner check: **DETECTED**')) 'Summary must report a detected scanner check.'
 
     $silent = Get-ZapDastResult -ReportJson '{ "site": [ { "@name": "http://localhost:8080", "alerts": [] } ] }' -Origin $origin -CanaryUrl $canaryUrl
     Assert-True (-not $silent.CanaryDetected) 'An empty report must not satisfy the canary.'
-    Assert-True ((ConvertTo-ZapDastMarkdown -Result $silent -Origin $origin).Contains('Passive-scan canary: **missing**')) 'Summary must report a missing canary.'
+    Assert-True ((ConvertTo-ZapDastMarkdown -Result $silent -Origin $origin).Contains('Scanner check: **MISSING**')) 'Summary must report a missing scanner check.'
 
     $wrongRule = Get-ZapDastResult -ReportJson ($canaryReport -replace '"10024"', '"10049"') -Origin $origin -CanaryUrl $canaryUrl
     Assert-True (-not $wrongRule.CanaryDetected) 'A different rule on the canary URL must not satisfy the canary.'
@@ -681,7 +759,7 @@ function Invoke-SelfTest {
     $wrongUrl = Get-ZapDastResult -ReportJson ($canaryReport -replace 'zap-passive-canary', 'other') -Origin $origin -CanaryUrl $canaryUrl
     Assert-True (-not $wrongUrl.CanaryDetected) 'The canary rule on another URL must not satisfy the canary.'
 
-    Assert-True (-not ((ConvertTo-ZapDastMarkdown -Result $empty -Origin $origin).Contains('Passive-scan canary'))) 'Summary must omit the canary line when no canary is configured.'
+    Assert-True (-not ((ConvertTo-ZapDastMarkdown -Result $empty -Origin $origin).Contains('Scanner check:'))) 'Summary must omit the scanner-check line when no canary is configured.'
 
     # Alert gate. Mirrors the insecure-headers regression fixture: Medium CSP and anti-clickjacking alerts.
     $gateReport = @'
@@ -727,7 +805,7 @@ function Invoke-SelfTest {
     $partial = Get-ZapDastResult -ReportJson $gateReport -Origin $origin -FailOnRisk Medium -Environment $fixtureEnvironment -Today $fixtureToday -Suppressions $narrow
     Assert-True ($partial.GateViolations.Count -eq 1 -and $partial.GateViolations[0].Unsuppressed -eq 1) 'A suppression covering one instance must leave the other instance failing the gate.'
     Assert-True (@($partial.UnusedSuppressions).Count -eq 1 -and $partial.UnusedSuppressions[0].PluginId -eq '10098') 'Suppressions that match nothing must be reported as unused.'
-    Assert-True ((ConvertTo-ZapDastMarkdown -Result $partial -Origin $origin).Contains('| Medium | 10038 | Content Security Policy (CSP) Header Not Set | 2 | 1 | 1 |')) 'The summary must show suppressed and unsuppressed instance counts.'
+    Assert-True ((ConvertTo-ZapDastMarkdown -Result $partial -Origin $origin).Contains('| Medium | 10038 | Content Security Policy \(CSP\) Header Not Set | 2 | 1 | 1 | 0 |')) 'The summary must show suppressed and unsuppressed instance counts.'
 
     $both = Read-SuppressionFixture -SuppressionsJson @'
 { "suppressions": [
@@ -790,7 +868,7 @@ function Invoke-SelfTest {
     Assert-True (($regressionGate -join ', ') -ceq 'Medium 10020 4, Medium 10038 5') "The controlled regression must fail the Medium gate on exactly 10020 (4) and 10038 (5) unsuppressed instances, found '$($regressionGate -join ', ')'."
     Assert-True ($regression.SuppressedCount -eq 0 -and $regression.UnsuppressedCount -eq 14) 'No checked-in disposition may suppress the controlled regression alerts.'
     $regressionMarkdown = ConvertTo-ZapDastMarkdown -Result $regression -Origin $origin
-    Assert-True ($regressionMarkdown.Contains('| Medium | 10038 | Content Security Policy (CSP) Header Not Set | 5 | 0 | 5 |') -and $regressionMarkdown.Contains('| Medium | 10020 | Missing Anti-clickjacking Header | 4 | 0 | 4 |')) 'The controlled regression summary must list both Medium alerts as unsuppressed.'
+    Assert-True ($regressionMarkdown.Contains('| Medium | 10038 | Content Security Policy \(CSP\) Header Not Set | 5 | 0 | 5 | 0 |') -and $regressionMarkdown.Contains('| Medium | 10020 | Missing Anti\-clickjacking Header | 4 | 0 | 4 | 0 |')) 'The controlled regression summary must list both Medium alerts as unsuppressed.'
     $regressionReportOnly = Get-ZapDastResult -ReportJson $regressionReport -Origin $origin -CanaryUrl $regressionCanaryUrl -Environment $regressionEnvironment -Today $fixtureToday -Suppressions $regressionDispositions
     Assert-True ($regressionReportOnly.GateViolations.Count -eq 0) 'The controlled regression must stay report-only without -FailOnRisk.'
     $regressionLowGate = Get-ZapDastResult -ReportJson $regressionReport -Origin $origin -CanaryUrl $regressionCanaryUrl -FailOnRisk Low -Environment $regressionEnvironment -Today $fixtureToday -Suppressions $regressionDispositions
@@ -957,7 +1035,7 @@ function Invoke-SelfTest {
     Assert-True (@($dev.UnusedSuppressions).Count -eq 0) 'Every Development fixture disposition must be used.'
     $devMarkdown = ConvertTo-ZapDastMarkdown -Result $dev -Origin $origin
     Assert-True ($devMarkdown.Contains('- Alert instances: 5 total, 3 suppressed, 2 unsuppressed')) 'The summary must report suppressed and unsuppressed instance totals.'
-    Assert-True ($devMarkdown.Contains('| Informational | 2 | 3 | 2 |')) 'The risk table must report suppressed and unsuppressed instances per risk.'
+    Assert-True ($devMarkdown.Contains('| Informational | 5 | 3 | 2 |')) 'The risk table must report detected, suppressed, and unsuppressed instances per risk.'
     Assert-True ($devMarkdown.Contains('- Baseline dispositions (`development-authenticated`): 3 in force, 0 unused, 0 past review-by date')) 'The summary must name the environment and disposition counts.'
 
     # Defense in depth: even a suppression object that bypassed the loader never suppresses an instance on the canary URL.
@@ -986,6 +1064,45 @@ function Invoke-SelfTest {
     Assert-True ($onReviewDate.SuppressedCount -eq 3 -and @($onReviewDate.ExpiredSuppressions).Count -eq 0) 'A disposition must still apply on its review-by date.'
     $expired = Get-ZapDastResult -ReportJson $devReport -Origin $origin -CanaryUrl $devCanaryUrl -Environment $fixtureEnvironment -Today ([datetime]::new(2027, 7, 1)) -Suppressions $devDispositions
     Assert-True ($expired.SuppressedCount -eq 0 -and $expired.UnsuppressedCount -eq 5 -and @($expired.ExpiredSuppressions).Count -eq 3 -and $expired.SuppressionCount -eq 0) 'A disposition past its review-by date must no longer suppress anything.'
+
+    $conditional = ConvertTo-ZapSuppressionList -Origin $origin -CanaryUrls @($devCanaryUrl) -SuppressionsJson @'
+{ "suppressions": [ { "pluginId": "6", "environment": "development-authenticated", "urlPattern": "^http://localhost:8080/Account/Login\\?returnUrl=%2FLogin$", "disposition": "scanner-limitation", "parameter": "returnUrl", "confidence": "Low", "evidenceCondition": "empty", "rationale": "fixture", "owner": "@cdcavell", "reviewBy": "2027-06-30", "reviewCondition": "fixture" } ] }
+'@
+    $conditionalReport = @'
+{ "site": [ { "@name": "http://localhost:8080", "alerts": [
+  { "pluginid": "6", "name": "Path Traversal", "riskcode": "3", "confidence": "1", "count": "1", "instances": [ { "uri": "http://localhost:8080/Account/Login?returnUrl=%2FLogin", "param": "returnUrl", "evidence": "" } ] },
+  { "pluginid": "10024", "name": "Information Disclosure", "riskcode": "0", "count": "1", "instances": [ { "uri": "http://localhost:8080/governance-explorer?password=zap-passive-canary" } ] }
+] } ] }
+'@
+    $conditionalResult = Get-ZapDastResult -ReportJson $conditionalReport -Origin $origin -CanaryUrl $devCanaryUrl -Environment $fixtureEnvironment -Today $fixtureToday -FailOnRisk Medium -Suppressions $conditional
+    $conditionalMarkdown = ConvertTo-ZapDastMarkdown -Result $conditionalResult -Origin $origin
+    Assert-True ($conditionalResult.Passed -and $conditionalResult.Counts.High.Detected -eq 1 -and $conditionalResult.Counts.High.Suppressed -eq 1 -and $conditionalResult.Counts.High.Unsuppressed -eq 0) 'The conditional High example must pass as 1/1/0.'
+    Assert-True ($conditionalMarkdown.Contains('category scanner\-limitation') -and -not $conditionalMarkdown.Contains('%2FLogin')) 'Applied disposition output must show the category and redact query values.'
+    foreach ($change in @(
+            @{ From = '"param": "returnUrl"'; To = '"param": "other"' },
+            @{ From = '"confidence": "1"'; To = '"confidence": "2"' },
+            @{ From = '"confidence": "1"'; To = '"confidence": "9"' },
+            @{ From = '"evidence": ""'; To = '"evidence": "changed"' },
+            @{ From = '"evidence": ""'; To = '"other": ""' }
+        )) {
+        $changed = Get-ZapDastResult -ReportJson $conditionalReport.Replace($change.From, $change.To) -Origin $origin -CanaryUrl $devCanaryUrl -Environment $fixtureEnvironment -Today $fixtureToday -FailOnRisk Medium -Suppressions $conditional
+        Assert-True (-not $changed.Passed -and $changed.UnsuppressedAtThreshold -eq 1) 'Changed or unverifiable scanner conditions must fail closed.'
+    }
+
+    $secondHighReport = $conditionalReport.Replace('"count": "1", "instances": [ { "uri": "http://localhost:8080/Account/Login?returnUrl=%2FLogin", "param": "returnUrl", "evidence": "" } ]', '"count": "2", "instances": [ { "uri": "http://localhost:8080/Account/Login?returnUrl=%2FLogin", "param": "returnUrl", "evidence": "" }, { "uri": "http://localhost:8080/Account/Login?other=%2FLogin", "param": "other", "evidence": "" } ]')
+    $secondHigh = Get-ZapDastResult -ReportJson $secondHighReport -Origin $origin -CanaryUrl $devCanaryUrl -Environment $fixtureEnvironment -Today $fixtureToday -FailOnRisk Medium -Suppressions $conditional
+    Assert-True (-not $secondHigh.Passed -and $secondHigh.Counts.High.Detected -eq 2 -and $secondHigh.Counts.High.Suppressed -eq 1 -and $secondHigh.Counts.High.Unsuppressed -eq 1) 'A second unmatched High must fail as 2/1/1.'
+
+    $productionIsolation = Get-ZapDastResult -ReportJson $devReport -Origin $origin -CanaryUrl $devCanaryUrl -Environment 'production-unauthenticated' -Today $fixtureToday -Suppressions $devDispositions
+    Assert-True ($productionIsolation.SuppressionCount -eq 0 -and $productionIsolation.SuppressedCount -eq 0) 'Development governance-explorer dispositions must never suppress Production findings.'
+
+    $noAlerts = Get-ZapDastResult -ReportJson '{ "site": [ { "@name": "http://localhost:8080", "alerts": [] } ] }' -Origin $origin -CanaryUrl $devCanaryUrl -Environment $fixtureEnvironment -FailOnRisk Medium
+    $noAlertsMarkdown = ConvertTo-ZapDastMarkdown -Result $noAlerts -Origin $origin
+    Assert-True (-not $noAlerts.Passed -and $noAlertsMarkdown.Contains('| High | 0 | 0 | 0 |') -and $noAlertsMarkdown.Contains('Scanner check: **MISSING**')) 'A no-alert report must show zero rows and fail the missing scanner prerequisite.'
+
+    $redacted = Get-ZapDastResult -ReportJson $conditionalReport -UrlList @('https://user:secret@example.invalid/private/path?token=private-value') -Origin $origin -CanaryUrl $devCanaryUrl -Environment $fixtureEnvironment -FailOnRisk Medium -Suppressions $conditional -Today $fixtureToday
+    $redactedMarkdown = ConvertTo-ZapDastMarkdown -Result $redacted -Origin $origin
+    Assert-True (-not $redacted.Passed -and -not $redactedMarkdown.Contains('secret') -and -not $redactedMarkdown.Contains('private-value') -and $redactedMarkdown.Contains('redacted')) 'Scope output must redact credentials and query values.'
     Assert-True ((ConvertTo-ZapDastMarkdown -Result $expired -Origin $origin).Contains('past their review-by date')) 'The summary must list dispositions past their review-by date.'
 
     # The checked-in baseline must load: every entry complete, narrow, and clear of both canary URLs.
@@ -1001,6 +1118,28 @@ function Invoke-SelfTest {
     else {
         $failures.Add('The checked-in .zap/alert-suppressions.json was not found.')
     }
+
+    $processRoot = Join-Path ([IO.Path]::GetTempPath()) "reference-zap-summary-$([guid]::NewGuid().ToString('N'))"
+    try {
+        $null = New-Item -ItemType Directory -Path $processRoot
+        $reportFile = Join-Path $processRoot 'report.json'
+        $urlsFile = Join-Path $processRoot 'urls.txt'
+        $dispositionsFile = Join-Path $processRoot 'dispositions.json'
+        Set-Content -LiteralPath $reportFile -Value $conditionalReport
+        Set-Content -LiteralPath $urlsFile -Value @($origin, $devCanaryUrl)
+        Set-Content -LiteralPath $dispositionsFile -Value @'
+{ "suppressions": [ { "pluginId": "6", "environment": "development-authenticated", "urlPattern": "^http://localhost:8080/Account/Login\\?returnUrl=%2FLogin$", "disposition": "scanner-limitation", "parameter": "returnUrl", "confidence": "Low", "evidenceCondition": "empty", "rationale": "fixture", "owner": "@cdcavell", "reviewBy": "2099-01-01", "reviewCondition": "fixture" } ] }
+'@
+        & pwsh -NoLogo -NoProfile -NonInteractive -File $PSCommandPath -ReportPath $reportFile -UrlListPath $urlsFile -CanaryUrl $devCanaryUrl -SuppressionsPath $dispositionsFile -Environment $fixtureEnvironment -FailOnRisk Medium *> $null
+        Assert-True ($LASTEXITCODE -eq 0) 'The process must exit zero for a passing evaluated result.'
+        Set-Content -LiteralPath $reportFile -Value $conditionalReport.Replace('"evidence": ""', '"evidence": "changed"')
+        & pwsh -NoLogo -NoProfile -NonInteractive -File $PSCommandPath -ReportPath $reportFile -UrlListPath $urlsFile -CanaryUrl $devCanaryUrl -SuppressionsPath $dispositionsFile -Environment $fixtureEnvironment -FailOnRisk Medium *> $null
+        Assert-True ($LASTEXITCODE -ne 0) 'The process must return non-zero for a failing evaluated result.'
+    }
+    finally {
+        if (Test-Path -LiteralPath $processRoot) { Remove-Item -LiteralPath $processRoot -Recurse -Force }
+    }
+    $global:LASTEXITCODE = 0
 
     if ($failures.Count -gt 0) {
         $failures | ForEach-Object { Write-Error -Message $_ -ErrorAction Continue }
@@ -1056,15 +1195,16 @@ if (-not [string]::IsNullOrWhiteSpace($SummaryPath)) {
     Add-Content -LiteralPath $SummaryPath -Value $summary -Encoding utf8
 }
 
-if ($result.ScopeViolations.Count -gt 0) {
-    throw "ZAP requested $($result.ScopeViolations.Count) URL(s) outside the authorized origin '$AllowedOrigin'."
-}
-
-if (-not [string]::IsNullOrWhiteSpace($CanaryUrl) -and -not $result.CanaryDetected) {
-    throw "Passive-scan canary was not detected: rule $CanaryPluginId raised no alert on '$CanaryUrl'. The passive scanner may not have analyzed the traffic, so this report cannot be treated as clean."
-}
-
-if ($result.GateViolations.Count -gt 0) {
-    $names = ($result.GateViolations | ForEach-Object { "$($_.Risk) $($_.PluginId)" }) -join ', '
-    throw "ZAP reported $($result.GateViolations.Count) unsuppressed alert type(s) at $FailOnRisk or higher: $names. Fix the application, or record a narrow, reviewed disposition in .zap/alert-suppressions.json."
+if (-not $result.Passed) {
+    if ($result.ScopeViolations.Count -gt 0) {
+        throw "ZAP requested $($result.ScopeViolations.Count) URL(s) outside the authorized origin '$AllowedOrigin'."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($CanaryUrl) -and -not $result.CanaryDetected) {
+        throw "Passive-scan canary was not detected: rule $CanaryPluginId raised no alert on '$CanaryUrl'. The passive scanner may not have analyzed the traffic, so this report cannot be treated as clean."
+    }
+    if ($result.GateViolations.Count -gt 0) {
+        $names = ($result.GateViolations | ForEach-Object { "$($_.Risk) $($_.PluginId)" }) -join ', '
+        throw "ZAP reported $($result.GateViolations.Count) unsuppressed alert type(s) at $FailOnRisk or higher: $names. Fix the application, or record a narrow, reviewed disposition in .zap/alert-suppressions.json."
+    }
+    throw 'ZAP DAST evaluation failed.'
 }
