@@ -37,7 +37,7 @@ RUN dotnet tool restore \
 
 # Opt-in, one-shot image that applies migrations to the configured ApplicationDatabase and exits. The application never
 # migrates at startup; Docker Compose runs this image before the web service. Build it with --target migrations.
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7 AS migrations
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:48d998547a4ababd526e52f9d11420393ca8671648025978813ec7f46feae8b4 AS migrations
 WORKDIR /app
 
 ENV DOTNET_RUNNING_IN_CONTAINER=true
