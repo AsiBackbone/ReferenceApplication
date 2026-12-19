@@ -4,31 +4,31 @@
     "net10.0": {
       "AsiBackbone.Analyzers": {
         "type": "Direct",
-        "requested": "[7.5.7, )",
-        "resolved": "7.5.7",
-        "contentHash": "3DamOg0BXfqJZ2QhfMHjc0edNudl+ss2XMN2xxTNt/bfvX/lVcgn/4iXQDF1pMPcbh/ZMyQq+1l/8jHDu359lg=="
+        "requested": "[7.5.9, )",
+        "resolved": "7.5.9",
+        "contentHash": "oL/+sikdjZCx59DsdMf0MxfqCBiztdy/UfTFWy3G6avmPBoIrzkF5Ck/NBvUGI3ICFOU5jtHqeN1vteVDtNvSw=="
       },
       "AsiBackbone.Core": {
         "type": "Direct",
-        "requested": "[7.5.7, )",
-        "resolved": "7.5.7",
-        "contentHash": "4erqQ90IBQb5PyNBnaeMVztJ4qsHo2XKLJ4eNX2sejQ69gqGO6ianF/EFDxSeeXv5xVhYAy4mOmkV1PuZni0AQ==",
+        "requested": "[7.5.9, )",
+        "resolved": "7.5.9",
+        "contentHash": "O8FbA7UOpBcO5mcBmhRxQ9lECuSYi/ocpowt7RfAb4+8pf1vJ4Np31vvJ1U+OS3FZTkqytVTtjYxx9C17Q/K2g==",
         "dependencies": {
-          "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+          "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
           "Microsoft.Extensions.Options": "10.0.15"
         }
       },
       "AsiBackbone.EntityFrameworkCore": {
         "type": "Direct",
-        "requested": "[7.5.7, )",
-        "resolved": "7.5.7",
-        "contentHash": "ziP+FQ0/cwDi8NjGI0XH3pARxnY5uGdk2NUGnaGqIXYuMegQDwcAkcEA/q0hH5o4pLUFjEIBfmWItwoNjBISbA==",
+        "requested": "[7.5.9, )",
+        "resolved": "7.5.9",
+        "contentHash": "2LUuuen+XH0Lbq9znYW/U2DBRV5q+7imTMIwo0GN8JLgObgispb9YlbA/1n1tqYjvpXJqoivu2ubA8VB7dz7ug==",
         "dependencies": {
-          "AsiBackbone.Core": "7.5.7",
-          "AsiBackbone.DependencyInjection": "7.5.7",
-          "Microsoft.EntityFrameworkCore": "10.0.15",
-          "Microsoft.EntityFrameworkCore.Relational": "10.0.15",
-          "Microsoft.Extensions.Logging.Abstractions": "10.0.15"
+          "AsiBackbone.Core": "7.5.9",
+          "AsiBackbone.DependencyInjection": "7.5.9",
+          "Microsoft.EntityFrameworkCore": "10.0.16",
+          "Microsoft.EntityFrameworkCore.Relational": "10.0.16",
+          "Microsoft.Extensions.Logging.Abstractions": "10.0.16"
         }
       },
       "Microsoft.EntityFrameworkCore": {
@@ -103,8 +103,8 @@
       },
       "AsiBackbone.DependencyInjection": {
         "type": "Transitive",
-        "resolved": "7.5.7",
-        "contentHash": "oTnXOuVcdTVvSNGBTFC5KLqzl8kBkVe8hYz5yrDh+xDNy42BaCJW/eycoH9vAq8jyPz/sOLMmz9e+HS6VAUR1w==",
+        "resolved": "7.5.9",
+        "contentHash": "0VbFi05+F2vKJyRjilOu3oAxLkwuNNKvfIDJm+H7NQHOJoNIe4O/K8qzD3QCO8Sy4DRb9HFrMdPuFcWaEfshEg==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "10.0.15"
         }

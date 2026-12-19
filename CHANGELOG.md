@@ -9,6 +9,15 @@ which the `ncat-v<version>` tags record.
 
 ## Unreleased
 
+### Changed
+
+* Refreshed the protected and integrated NCAT baseline from `2.11.15` to `2.11.17`, adopting the template's reviewed
+  Azure Linux security-package layer while preserving ReferenceApplication-owned release metadata and migration
+  container behavior.
+* Updated all nine centrally managed AsiBackbone packages from `7.5.7` to the backward-compatible `7.5.9` security
+  validation, .NET 10 dependency-servicing, test-tooling, and workflow-maintenance patch, and regenerated every package
+  lock file. Public signatures, durable schemas, runtime decision behavior, and binary assembly identity are unchanged.
+
 ## 1.0.6 - 2026-12-12
 
 ### Changed
