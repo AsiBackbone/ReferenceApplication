@@ -85,8 +85,8 @@ _disableToc: true
 |:---|:---|
 | Release line | Stable `1.0.6` (`1.x` compatibility contract) |
 | Supported platform | .NET 10.0 |
-| Host baseline | [NCAT](https://asibackbone.github.io/NetCoreApplicationTemplate/) `2.11.15`, generated with `dotnet new netcoreapp-template` (default cookie authentication, SQLite) |
-| Governance framework | [AsiBackbone](https://asibackbone.github.io/AsiBackbone/) `7.5.7`, integrated through walkthrough Step 8 |
+| Host baseline | [NCAT](https://asibackbone.github.io/NetCoreApplicationTemplate/) `2.11.17`, generated with `dotnet new netcoreapp-template` (default cookie authentication, SQLite) |
+| Governance framework | [AsiBackbone](https://asibackbone.github.io/AsiBackbone/) `7.5.9`, integrated through walkthrough Step 8 |
 | Governance sandbox | Development-only explorer tools for experimenting with the pipeline; never registered in Staging or Production |
 | Untouched scaffold | [`ncat-baseline` branch](https://github.com/AsiBackbone/ReferenceApplication/tree/ncat-baseline) |
 | Source | [AsiBackbone/ReferenceApplication](https://github.com/AsiBackbone/ReferenceApplication) |
