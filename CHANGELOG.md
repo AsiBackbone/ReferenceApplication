@@ -9,6 +9,8 @@ which the `ncat-v<version>` tags record.
 
 ## Unreleased
 
+## 1.0.7 - 2026-12-19
+
 ### Changed
 
 * Refreshed the protected and integrated NCAT baseline from `2.11.15` to `2.11.17`, adopting the template's reviewed
@@ -17,6 +19,11 @@ which the `ncat-v<version>` tags record.
 * Updated all nine centrally managed AsiBackbone packages from `7.5.7` to the backward-compatible `7.5.9` security
   validation, .NET 10 dependency-servicing, test-tooling, and workflow-maintenance patch, and regenerated every package
   lock file. Public signatures, durable schemas, runtime decision behavior, and binary assembly identity are unchanged.
+* Separated authenticated Development and Production-shaped OWASP ZAP findings into independent, redacted summaries
+  with explicit instance counts, scanner checks, environment-scoped dispositions, and fail-closed parameter,
+  confidence, and evidence matching.
+* Refreshed the pinned .NET SDK and ASP.NET Core runtime container-image digests and the reviewed GitHub Actions
+  maintenance baseline.
 
 ## 1.0.6 - 2026-12-12
 

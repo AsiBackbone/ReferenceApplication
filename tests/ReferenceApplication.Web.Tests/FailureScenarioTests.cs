@@ -7,6 +7,7 @@ using AsiBackbone.Core.Evaluation;
 using AsiBackbone.EntityFrameworkCore.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -16,6 +17,7 @@ using ReferenceApplication.Web.Authentication.Demo;
 using ReferenceApplication.Web.Extensions;
 using ReferenceApplication.Web.Governance;
 using ReferenceApplication.Web.Governance.FailureScenarios;
+using ReferenceApplication.Web.Services;
 using ReferenceApplication.Web.Tests.Extensions;
 using ReferenceApplication.Web.Tests.Infrastructure;
 
@@ -447,16 +449,25 @@ public sealed class FailureScenarioTests : IDisposable
     {
         Dictionary<string, string?> configuration = new()
         {
-            // The tests dispatch the outbox themselves; the worker polls once at startup and then waits an hour.
             [$"{_outboxSection}:Enabled"] = "true",
-            [$"{_outboxSection}:PollInterval"] = "01:00:00",
-            [$"{_outboxSection}:MaximumCycleRetryDelay"] = "01:00:00",
             [$"{_outboxSection}:BaseRetryDelay"] = "00:00:00.001"
         };
 
         return _database.ApplyAsync(ApplicationWebApplicationFactory
             .CreateAllowingAnonymousAccess(configuration, Environments.Development)
-            .WithWebHostBuilder(builder => PinFeatures(builder, scenariosEnabled: true, demoIdentityEnabled: true, tokensEnabled)));
+            .WithWebHostBuilder(builder =>
+            {
+                PinFeatures(builder, scenariosEnabled: true, demoIdentityEnabled: true, tokensEnabled);
+                builder.ConfigureTestServices(services =>
+                {
+                    // These tests dispatch the real outbox explicitly. Removing only its hosted worker prevents the
+                    // startup cycle from racing the assertions while preserving the production delivery path.
+                    ServiceDescriptor worker = Assert.Single(services, static descriptor =>
+                        descriptor.ServiceType == typeof(IHostedService) &&
+                        descriptor.ImplementationType == typeof(ApplicationAuditCompletionOutboxHostedService));
+                    _ = services.Remove(worker);
+                });
+            }));
     }
 
     private static void PinFeatures(IWebHostBuilder builder, bool scenariosEnabled, bool demoIdentityEnabled, bool tokensEnabled)
