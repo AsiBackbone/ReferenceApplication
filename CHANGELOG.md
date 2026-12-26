@@ -9,6 +9,11 @@ which the `ncat-v<version>` tags record.
 
 ## Unreleased
 
+## 1.0.8 - 2026-12-26
+
+### Changed
+
+- Refreshed the pinned .NET SDK and ASP.NET Core runtime image digests.
 - Refreshed the NCAT baseline to 2.11.19 and adopted its ICU and Kerberos package pins in the runtime image.
 - Updated all nine AsiBackbone package pins from 7.5.9 to 7.5.10.
 
