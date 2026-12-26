@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 
@@ -31,6 +31,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0-azurelinux3.0@sha256:1d1cc18e4952d44d4
 RUN tdnf --refresh install -y \
         expat-2.10.0-3.azl3 \
         expat-libs-2.10.0-3.azl3 \
+        icu-72.1.0.3-3.azl3 \
+        krb5-1.21.3-9.azl3 \
         libpcre2-16-0-10.49-1.azl3 \
         libpcre2-32-0-10.49-1.azl3 \
         libpcre2-8-0-10.49-1.azl3 \
