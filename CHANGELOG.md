@@ -9,6 +9,9 @@ which the `ncat-v<version>` tags record.
 
 ## Unreleased
 
+- Refreshed the NCAT baseline to 2.11.19 and adopted its ICU and Kerberos package pins in the runtime image.
+- Updated all nine AsiBackbone package pins from 7.5.9 to 7.5.10.
+
 ## 1.0.7 - 2026-12-19
 
 ### Changed
