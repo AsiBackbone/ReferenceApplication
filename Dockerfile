@@ -54,7 +54,7 @@ USER $APP_UID
 ENTRYPOINT ["./efbundle"]
 
 # The runtime image stays last so a plain `docker build .` produces it.
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-azurelinux3.0@sha256:1d1cc18e4952d44d45a89efb21b4f70bc8a1a9b64eccea575dcf5c1b2c99b2ea AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-azurelinux3.0@sha256:ad931f324f032d0f7b380a8a65ebb096069daf96e36d31f19d88714aca697550 AS final
 
 # The pinned Microsoft image predates these Azure Linux security builds. Keep the versions exact so x64 and ARM64
 # builds receive the reviewed fixes without an unbounded distribution upgrade; remove this layer after a pinned base
